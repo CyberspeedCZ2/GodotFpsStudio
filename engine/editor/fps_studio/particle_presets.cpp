@@ -16,6 +16,14 @@
 #include "scene/3d/gpu_particles_3d.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/particle_effect_3d.h"
+#include "scene/3d/trail_3d.h"
+#include "core/object/class_db.h"
+#include "particle_module_stack.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_NOISE_ENABLED
+#include "modules/noise/fastnoise_lite.h"
+#include "modules/noise/noise_texture_2d.h"
+#endif
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/material.h"
 #include "scene/resources/shader.h"
@@ -744,6 +752,8 @@ void build_shell_eject(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 	clink->set_meta(ParticleEffect3D::META_PITCH_RANDOM, 0.15);
 }
 
+Trail3D *add_trail(ParticleEffect3D *p_effect, const String &p_name, real_t p_lifetime, real_t p_width, bool p_additive, std::initializer_list<GradientStop> p_colors, std::initializer_list<Vector2> p_width_points);
+
 void build_rocket_trail(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Attach to the rocket (flying along -Z). Smoke and sparks stay in the
 	// world behind it; the flame stays on the nozzle.
@@ -769,8 +779,134 @@ void build_rocket_trail(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 	sparks.process->set_color_ramp(make_ramp({ { 0.0f, Color(1.0, 0.9, 0.6, 1.0) }, { 1.0f, Color(1.0, 0.35, 0.08, 0.0) } }));
 	r_textures.push_back(make_texture(sparks.node, VFXTextureGenerator::TYPE_SPARK, "spark_streak", 128));
 
+	// A hot ribbon right behind the nozzle; it follows the rocket (no flight).
+	Trail3D *exhaust = add_trail(p_effect, "ExhaustRibbon", 0.3, 0.18, true, { { 0.0f, Color(1.0, 0.85, 0.55, 1.0) }, { 1.0f, Color(1.0, 0.4, 0.1, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.1) });
+	exhaust->set_position(Vector3(0, 0, 0.2));
+	exhaust->set_min_section_length(0.15);
+
 	add_light(p_effect, "ExhaustLight", Color(1.0, 0.65, 0.3), 3.0, 5.0, 0.0, 0.0, 0.3, Vector3(0, 0, 0.2));
 	set_sound_recipe(add_sound_slot(p_effect, 6.0, 60.0), VFXSoundGenerator::SOUND_ROCKET_LOOP, "rocket_loop", -3.0);
+}
+
+// --- Trails -----------------------------------------------------------------
+
+Trail3D *add_trail(ParticleEffect3D *p_effect, const String &p_name, real_t p_lifetime, real_t p_width, bool p_additive, std::initializer_list<GradientStop> p_colors, std::initializer_list<Vector2> p_width_points) {
+	Trail3D *trail = Object::cast_to<Trail3D>(ClassDB::instantiate(Trail3D::get_class_static()));
+	trail->set_name(p_name);
+	trail->set_lifetime(p_lifetime);
+	trail->set_width(p_width);
+	trail->set_material_mode(p_additive ? LineBase3D::MATERIAL_MODE_ADD : LineBase3D::MATERIAL_MODE_MIX);
+	trail->set_color_gradient(make_ramp(p_colors)->get_gradient());
+	Ref<Curve> width;
+	width.instantiate();
+	for (const Vector2 &point : p_width_points) {
+		width->add_point(point);
+	}
+	trail->set_width_curve(width);
+	p_effect->add_child(trail, true);
+	trail->set_owner(p_effect);
+	return trail;
+}
+
+void set_trail_flight(Node *p_trail, const Vector3 &p_velocity, const Vector3 &p_gravity, real_t p_spread = 0.0, real_t p_speed_random = 0.0, real_t p_drag = 0.0) {
+	p_trail->set_meta(ParticleEffect3D::META_TRAIL_VELOCITY, p_velocity);
+	if (!p_gravity.is_zero_approx()) {
+		p_trail->set_meta(ParticleEffect3D::META_TRAIL_GRAVITY, p_gravity);
+	}
+	if (p_spread > 0.0) {
+		p_trail->set_meta(ParticleEffect3D::META_TRAIL_SPREAD, p_spread);
+	}
+	if (p_speed_random > 0.0) {
+		p_trail->set_meta(ParticleEffect3D::META_TRAIL_SPEED_RANDOM, p_speed_random);
+	}
+	if (p_drag > 0.0) {
+		p_trail->set_meta(ParticleEffect3D::META_TRAIL_DRAG, p_drag);
+	}
+}
+
+// Textured trail material; p_breakup tears the ribbon with noise (smoke).
+void use_trail_material(Trail3D *p_trail, bool p_additive, real_t p_edge_softness, real_t p_breakup, real_t p_energy = 1.0) {
+	Ref<ShaderMaterial> material = FPSParticleModuleStack::create_trail_material(p_additive);
+	material->set_shader_parameter("edge_softness", p_edge_softness);
+	material->set_shader_parameter("energy", p_energy);
+#ifdef MODULE_NOISE_ENABLED
+	if (p_breakup > 0.0) {
+		Ref<FastNoiseLite> noise;
+		noise.instantiate();
+		noise->set_frequency(0.02);
+		noise->set_fractal_octaves(3);
+		Ref<NoiseTexture2D> texture;
+		texture.instantiate();
+		texture->set_width(256);
+		texture->set_height(64);
+		texture->set_seamless(true);
+		texture->set_noise(noise);
+		material->set_shader_parameter("breakup_texture", texture);
+		material->set_shader_parameter("breakup_strength", p_breakup);
+	}
+#endif
+	p_trail->set_material_mode(LineBase3D::MATERIAL_MODE_CUSTOM); // set_material() needs Custom mode.
+	p_trail->set_material(material);
+}
+
+void build_tracer_trail(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
+	// A streak that flies from the muzzle to where the bullet hit: spawn it at
+	// the muzzle and call set_target_position(hit). Without a target it flies
+	// along -Z for its window (about 100 m).
+	Trail3D *tracer = add_trail(p_effect, "Tracer", 0.05, 0.035, true, { { 0.0f, Color(1.0, 0.95, 0.75, 1.0) }, { 1.0f, Color(1.0, 0.55, 0.15, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.3) });
+	tracer->set_min_section_length(0.5);
+	set_trail_flight(tracer, Vector3(0, 0, -220), Vector3());
+	tracer->set_meta(ParticleEffect3D::META_TRAIL_TO_TARGET, true);
+	ParticleEffect3D::set_emitter_duration(tracer, 0.45);
+	p_effect->set_cull_distance(120.0);
+}
+
+void build_debris_trails(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
+	// Burning chunks thrown out of an explosion, each leaving a smoke trail:
+	// two trails with the same seed and count fly the same eight paths.
+	const int count = 8;
+	const int seed = 11;
+	Trail3D *smoke = add_trail(p_effect, "DebrisSmoke", 1.4, 0.45, false, { { 0.0f, Color(0.32, 0.3, 0.28, 0.85) }, { 1.0f, Color(0.55, 0.54, 0.52, 0.0) } }, { Vector2(0, 0.15), Vector2(1, 1) });
+	set_trail_flight(smoke, Vector3(0, 10, 0), Vector3(0, -9.8, 0), 70.0, 0.35, 0.5);
+	use_trail_material(smoke, false, 0.8, 0.7);
+	smoke->set_meta(ParticleEffect3D::META_TRAIL_COUNT, count);
+	smoke->set_meta(ParticleEffect3D::META_TRAIL_SEED, seed);
+	ParticleEffect3D::set_emitter_duration(smoke, 1.1);
+
+	Trail3D *fire = add_trail(p_effect, "BurningHead", 0.12, 0.25, true, { { 0.0f, Color(1.0, 0.85, 0.5, 1.0) }, { 1.0f, Color(1.0, 0.3, 0.05, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.2) });
+	set_trail_flight(fire, Vector3(0, 10, 0), Vector3(0, -9.8, 0), 70.0, 0.35, 0.5);
+	use_trail_material(fire, true, 0.6, 0.0, 2.0);
+	fire->set_meta(ParticleEffect3D::META_TRAIL_COUNT, count);
+	fire->set_meta(ParticleEffect3D::META_TRAIL_SEED, seed);
+	ParticleEffect3D::set_emitter_duration(fire, 0.7); // Burns out before the smoke ends.
+}
+
+void build_melee_swing(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
+	// A blade sweep around the effect's +Y: spawn it at the hand and turn the
+	// effect to set the swing plane. The band stands along the effect's Y.
+	Trail3D *swing = add_trail(p_effect, "Swing", 0.12, 0.55, false, { { 0.0f, Color(1.0, 1.0, 1.0, 0.55) }, { 1.0f, Color(0.8, 0.85, 1.0, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.25) });
+	swing->set_mesh_alignment(LineBase3D::MESH_ALIGNMENT_LOCAL);
+	swing->set_min_section_length(0.05);
+	swing->set_position(Vector3(0.85, 0, 0));
+	swing->set_meta(ParticleEffect3D::META_TRAIL_ORBIT, 600.0);
+	use_trail_material(swing, false, 0.6, 0.0);
+	ParticleEffect3D::set_emitter_duration(swing, 0.22);
+}
+
+void build_energy_swirl(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
+	// Continuous aura: two rings of three glowing trails circling in opposite
+	// directions (around a pickup, a charging device, a teleport).
+	Trail3D *low = add_trail(p_effect, "SwirlLow", 0.45, 0.08, true, { { 0.0f, Color(0.7, 0.9, 1.0, 1.0) }, { 1.0f, Color(0.2, 0.5, 1.0, 0.0) } }, { Vector2(0, 1), Vector2(1, 0) });
+	low->set_position(Vector3(0.5, 0.3, 0));
+	low->set_meta(ParticleEffect3D::META_TRAIL_ORBIT, 360.0);
+	low->set_meta(ParticleEffect3D::META_TRAIL_COUNT, 3);
+	use_trail_material(low, true, 0.5, 0.0, 2.0);
+	Trail3D *high = add_trail(p_effect, "SwirlHigh", 0.45, 0.06, true, { { 0.0f, Color(0.8, 0.95, 1.0, 1.0) }, { 1.0f, Color(0.3, 0.6, 1.0, 0.0) } }, { Vector2(0, 1), Vector2(1, 0) });
+	high->set_position(Vector3(0.38, 1.0, 0));
+	high->set_meta(ParticleEffect3D::META_TRAIL_ORBIT, -300.0);
+	high->set_meta(ParticleEffect3D::META_TRAIL_COUNT, 3);
+	use_trail_material(high, true, 0.5, 0.0, 2.0);
+	add_light(p_effect, "SwirlLight", Color(0.55, 0.75, 1.0), 1.5, 4.0, 0.0, 0.0, 0.2, Vector3(0, 0.65, 0));
 }
 
 void build_gibs(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
@@ -1257,6 +1393,14 @@ String get_preset_name(int p_preset) {
 			return "Water Explosion";
 		case PRESET_UNDERWATER_EXPLOSION:
 			return "Underwater Explosion";
+		case PRESET_TRACER_TRAIL:
+			return "Tracer (Trail to Target)";
+		case PRESET_DEBRIS_TRAILS:
+			return "Debris Trails";
+		case PRESET_MELEE_SWING:
+			return "Melee Swing";
+		case PRESET_ENERGY_SWIRL:
+			return "Energy Swirl";
 	}
 	return String();
 }
@@ -1268,6 +1412,8 @@ String get_preset_category(int p_preset) {
 		case PRESET_SHELL_EJECT:
 		case PRESET_ROCKET_TRAIL:
 		case PRESET_ENERGY_BALL:
+		case PRESET_TRACER_TRAIL:
+		case PRESET_MELEE_SWING:
 			return "Weapons";
 		case PRESET_BULLET_IMPACT:
 		case PRESET_WOOD_IMPACT:
@@ -1284,6 +1430,7 @@ String get_preset_category(int p_preset) {
 		case PRESET_SIGNAL_FLARE:
 		case PRESET_WATER_EXPLOSION:
 		case PRESET_UNDERWATER_EXPLOSION:
+		case PRESET_DEBRIS_TRAILS:
 			return "Explosions & Fire";
 	}
 	return "Environment";
@@ -1341,7 +1488,7 @@ String get_preset_description(int p_preset) {
 		case PRESET_SHELL_EJECT:
 			return "A brass casing thrown to the right (+X) that bounces off the level, with a delayed clink sound slot; spawn it at the ejection port.";
 		case PRESET_ROCKET_TRAIL:
-			return "Continuous trail for a rocket flying along -Z: nozzle flame, world-space smoke and sparks, exhaust light and a sound slot.";
+			return "Continuous trail for a rocket flying along -Z: nozzle flame, a hot exhaust ribbon, world-space smoke and sparks, exhaust light and a sound slot.";
 		case PRESET_GIBS:
 			return "Meat chunks and bone pieces that bounce off the level, blood mist, droplets, a floor splatter decal and a sound slot.";
 		case PRESET_ENERGY_BALL:
@@ -1354,6 +1501,14 @@ String get_preset_description(int p_preset) {
 			return "Explosion breaking the water (+Y up, origin on the surface): a column of white water that grows and falls back, spray, lingering mist, foam spreading on the water, a ring wave and camera shake.";
 		case PRESET_UNDERWATER_EXPLOSION:
 			return "Explosion under water: flash and light, a gas bubble that swells and collapses, a cloud of rising bubbles and camera shake.";
+		case PRESET_TRACER_TRAIL:
+			return "A bright streak that flies from the muzzle to the hit point and stops there (Trail3D with Fly to Target): spawn it at the muzzle and call set_target_position(hit).";
+		case PRESET_DEBRIS_TRAILS:
+			return "Eight burning chunks thrown out of an explosion, each with a fiery head and a torn smoke trail that falls with gravity. Add it next to an explosion.";
+		case PRESET_MELEE_SWING:
+			return "A blade sweep (crowbar, knife) around the effect's +Y in 0.22 s; spawn it at the hand and rotate the effect to set the swing plane.";
+		case PRESET_ENERGY_SWIRL:
+			return "Continuous aura of glowing trails circling in two rings, with a soft light: pickups, chargers, teleports.";
 	}
 	return String();
 }
@@ -1465,6 +1620,18 @@ ParticleEffect3D *create_preset(int p_preset, Vector<TextureRequest> &r_textures
 			break;
 		case PRESET_UNDERWATER_EXPLOSION:
 			build_underwater_explosion(effect, r_textures);
+			break;
+		case PRESET_TRACER_TRAIL:
+			build_tracer_trail(effect, r_textures);
+			break;
+		case PRESET_DEBRIS_TRAILS:
+			build_debris_trails(effect, r_textures);
+			break;
+		case PRESET_MELEE_SWING:
+			build_melee_swing(effect, r_textures);
+			break;
+		case PRESET_ENERGY_SWIRL:
+			build_energy_swirl(effect, r_textures);
 			break;
 	}
 	for (int i = 0; i < effect->get_child_count(); i++) {

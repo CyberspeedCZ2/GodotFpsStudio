@@ -73,6 +73,8 @@
 #include "scene/3d/effect_spawner_3d.h"
 #include "scene/3d/screen_flash_3d.h"
 #include "scene/3d/splatter_decals_3d.h"
+#include "scene/3d/trail_3d.h"
+#include "scene/resources/gradient.h"
 #include "scene/3d/audio_stream_player_3d.h"
 #include "scene/resources/audio/audio_stream_wav.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -143,6 +145,7 @@ enum ParticleTemplate {
 	PARTICLE_EVENT_BEAM = 206,
 	PARTICLE_EVENT_SPLATTER = 207,
 	PARTICLE_EVENT_SCREEN_FLASH = 208,
+	PARTICLE_EVENT_TRAIL = 209,
 };
 
 enum ParticleLayoutPanel {
@@ -529,6 +532,33 @@ static Node3D *create_event_node(int p_type) {
 			flash->set_name("ScreenFlash");
 			return flash;
 		}
+		case PARTICLE_EVENT_TRAIL: {
+			// A glowing streak thrown up in an arc, so it shows at once in the
+			// preview; set Velocity to zero for a trail on a moving source.
+			// Trail3D has a private constructor (ClassDB creates it).
+			Trail3D *trail = Object::cast_to<Trail3D>(ClassDB::instantiate(Trail3D::get_class_static()));
+			trail->set_name("Trail");
+			trail->set_lifetime(0.35);
+			trail->set_width(0.12);
+			trail->set_material_mode(LineBase3D::MATERIAL_MODE_ADD);
+			Ref<Gradient> gradient;
+			gradient.instantiate();
+			gradient->set_color(0, Color(1.0, 0.9, 0.6, 1.0));
+			gradient->set_color(1, Color(1.0, 0.35, 0.08, 0.0));
+			trail->set_color_gradient(gradient);
+			Ref<Curve> width;
+			width.instantiate();
+			width->add_point(Vector2(0.0, 1.0));
+			width->add_point(Vector2(1.0, 0.0));
+			trail->set_width_curve(width);
+			ParticleEffect3D::set_emitter_duration(trail, 1.0);
+			trail->set_meta(ParticleEffect3D::META_TRAIL_VELOCITY, Vector3(2.0, 6.0, 0.0));
+			trail->set_meta(ParticleEffect3D::META_TRAIL_GRAVITY, Vector3(0.0, -9.8, 0.0));
+			trail->set_meta(ParticleEffect3D::META_TRAIL_SPREAD, 25.0);
+			trail->set_meta(ParticleEffect3D::META_TRAIL_SPEED_RANDOM, 0.2);
+			trail->set_meta(ParticleEffect3D::META_TRAIL_COUNT, 1);
+			return trail;
+		}
 		case PARTICLE_EVENT_DECAL: {
 			Decal *decal = memnew(Decal);
 			decal->set_name("Decal");
@@ -596,6 +626,11 @@ static void apply_preview_defaults(Node *p_node, const Ref<QuadMesh> &p_quad, bo
 			cpu->set_emitting(true);
 		}
 	}
+	// Trails without their own seed fly the same way until the next run, like
+	// emitters with a preview seed (a paused frame does not change on edits).
+	if (Object::cast_to<Trail3D>(p_node) && int(p_node->get_meta(ParticleEffect3D::META_TRAIL_SEED, 0)) == 0 && !p_node->has_meta(ParticleEffect3D::META_TRAIL_PREVIEW_SEED)) {
+		p_node->set_meta(ParticleEffect3D::META_TRAIL_PREVIEW_SEED, int64_t(Math::rand()) + 1);
+	}
 	// Water effects made before the shader treated "no surface" as "show
 	// everything" keep their own copy of it: spray (shown only above the
 	// surface) is invisible until something sets water_surface_y, which only
@@ -620,6 +655,9 @@ static void reseed_preview_emitters(Node *p_node) {
 	}
 	if (p_node->has_meta(SNAME("_fps_preview_seed"))) {
 		p_node->set("seed", Math::rand());
+	}
+	if (p_node->has_meta(ParticleEffect3D::META_TRAIL_PREVIEW_SEED)) {
+		p_node->set_meta(ParticleEffect3D::META_TRAIL_PREVIEW_SEED, int64_t(Math::rand()) + 1);
 	}
 	for (int i = 0; i < p_node->get_child_count(); i++) {
 		reseed_preview_emitters(p_node->get_child(i));
@@ -791,6 +829,28 @@ static void collect_tracks(Node *p_node, Vector<Node *> &r_tracks) {
 	for (int i = 0; i < p_node->get_child_count(); i++) {
 		collect_tracks(p_node->get_child(i), r_tracks);
 	}
+}
+
+// Where a trail track draws, in world space: its nominal flight widened by
+// its spread (a trail that does not fly gets a small box around it).
+static AABB get_trail_world_bounds(Node *p_trail) {
+	Node3D *trail = Object::cast_to<Node3D>(p_trail);
+	Node3D *parent = trail ? Object::cast_to<Node3D>(trail->get_parent()) : nullptr;
+	if (!trail || !parent || !trail->is_inside_tree()) {
+		return AABB();
+	}
+	double duration = ParticleEffect3D::get_emitter_duration(p_trail);
+	if (duration <= 0.0) {
+		duration = 2.0;
+	}
+	AABB bounds(trail->get_position(), Vector3());
+	for (int i = 1; i <= 24; i++) {
+		bounds.expand_to(ParticleEffect3D::get_trail_flight_position(p_trail, duration * i / 24.0));
+	}
+	const real_t spread = Math::deg_to_rad(MIN(real_t(90.0), real_t(double(p_trail->get_meta(ParticleEffect3D::META_TRAIL_SPREAD, 0.0)))));
+	const real_t reach = Vector3(p_trail->get_meta(ParticleEffect3D::META_TRAIL_VELOCITY, Vector3())).length() * real_t(duration) * Math::sin(spread);
+	bounds = bounds.grow(MAX(real_t(0.3), MIN(reach, real_t(30.0))));
+	return parent->get_global_transform().xform(bounds);
 }
 
 void FPSStudioParticleEditorPlugin::_collect_emitters(Node *p_node, Vector<Node *> &r_emitters) const {
@@ -967,6 +1027,9 @@ void FPSStudioParticleEditorPlugin::_update_emitter_tree() {
 			detail = TTR("Splatter");
 		} else if (Object::cast_to<ScreenFlash3D>(emitter)) {
 			detail = TTR("Flash");
+		} else if (Object::cast_to<Trail3D>(emitter)) {
+			const int copies = CLAMP(int(emitter->get_meta(ParticleEffect3D::META_TRAIL_COUNT, 1)), 1, 32);
+			detail = copies > 1 ? vformat(String::utf8("%s \u00D7 %d"), TTR("Trail"), copies) : TTR("Trail");
 		} else if (emitter->is_class("AudioStreamPlayer3D")) {
 			detail = TTR("Sound");
 		} else {
@@ -1218,6 +1281,9 @@ void FPSStudioParticleEditorPlugin::_set_effect_document(Node *p_root, const Str
 	edited_emitter_id = ObjectID();
 	Vector<Node *> emitters;
 	_collect_emitters(p_root, emitters);
+	if (emitters.is_empty()) {
+		collect_tracks(p_root, emitters); // Only trails or events.
+	}
 	_set_edited_emitter(emitters.is_empty() ? nullptr : emitters[0], false);
 	if (!p_path.is_empty()) {
 		_remember_effect(p_path);
@@ -1507,6 +1573,10 @@ void FPSStudioParticleEditorPlugin::_update_event_radii() {
 	collect_tracks(source, tracks);
 	Node *selected = _get_edited_emitter();
 	for (Node *track : tracks) {
+		if (Object::cast_to<Trail3D>(track)) {
+			_add_trail_path_overlay(source, track, track == selected);
+			continue;
+		}
 		real_t inner = 0.0;
 		real_t outer = 0.0;
 		Color color;
@@ -1551,6 +1621,47 @@ void FPSStudioParticleEditorPlugin::_update_event_radii() {
 		preview_radii_root->add_child(rings);
 		rings->set_global_position(preview_track->get_global_position());
 	}
+}
+
+void FPSStudioParticleEditorPlugin::_add_trail_path_overlay(Node *p_source, Node *p_trail, bool p_selected) {
+	// The nominal flight of a trail (authored velocity, no spread) as a dotted
+	// line from its start, in the preview effect's space.
+	const Node3D *trail_3d = Object::cast_to<Node3D>(p_trail);
+	if (!trail_3d || !trail_3d->is_visible()) {
+		return;
+	}
+	const bool flies = !Vector3(p_trail->get_meta(ParticleEffect3D::META_TRAIL_VELOCITY, Vector3())).is_zero_approx() || !Vector3(p_trail->get_meta(ParticleEffect3D::META_TRAIL_GRAVITY, Vector3())).is_zero_approx() || !Math::is_zero_approx(double(p_trail->get_meta(ParticleEffect3D::META_TRAIL_ORBIT, 0.0)));
+	Node3D *preview_trail = Object::cast_to<Node3D>(preview_effect->get_node_or_null(p_source->get_path_to(p_trail)));
+	Node3D *preview_parent = preview_trail ? Object::cast_to<Node3D>(preview_trail->get_parent()) : nullptr;
+	if (!flies || !preview_parent || !preview_parent->is_inside_tree()) {
+		return;
+	}
+	double duration = ParticleEffect3D::get_emitter_duration(p_trail);
+	if (duration <= 0.0) {
+		duration = 2.0; // Always on: show where the first two seconds go.
+	}
+	const int samples = CLAMP(int(duration * 30.0), 8, 240);
+	Ref<ImmediateMesh> mesh;
+	mesh.instantiate();
+	Ref<StandardMaterial3D> material;
+	material.instantiate();
+	material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	material->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	material->set_albedo(Color(0.55, 1.0, 0.65, p_selected ? 0.9 : 0.45));
+	material->set_flag(BaseMaterial3D::FLAG_DISABLE_FOG, true);
+	material->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+	mesh->surface_begin(Mesh::PRIMITIVE_LINES, material);
+	const Transform3D to_world = preview_parent->get_global_transform();
+	for (int i = 0; i < samples; i += 2) { // Every other segment: a dotted line.
+		mesh->surface_add_vertex(to_world.xform(ParticleEffect3D::get_trail_flight_position(p_trail, duration * i / samples)));
+		mesh->surface_add_vertex(to_world.xform(ParticleEffect3D::get_trail_flight_position(p_trail, duration * (i + 1) / samples)));
+	}
+	mesh->surface_end();
+	MeshInstance3D *path = memnew(MeshInstance3D);
+	path->set_mesh(mesh);
+	path->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	preview_radii_root->add_child(path);
+	path->set_global_transform(Transform3D());
 }
 
 void FPSStudioParticleEditorPlugin::_set_preview_playing(bool p_playing) {
@@ -3052,6 +3163,16 @@ static void frame_library_effect(Node *p_effect, Camera3D *p_camera, double &r_s
 			max_lifetime = MAX(max_lifetime, cpu->get_lifetime());
 			particle_start = MIN(particle_start, start);
 			particle_end = MAX(particle_end, visual_end);
+		} else if (Trail3D *trail = Object::cast_to<Trail3D>(track)) {
+			// Shot while the trails fly: early in their window.
+			max_lifetime = MAX(max_lifetime, double(trail->get_lifetime()));
+			particle_start = MIN(particle_start, start);
+			particle_end = MAX(particle_end, visual_end);
+			const AABB box = get_trail_world_bounds(trail);
+			if (box.has_volume()) {
+				bounds = has_bounds ? bounds.merge(box) : box;
+				has_bounds = true;
+			}
 		}
 	}
 	// Long events (a 12 s bullet hole decal) must not push the shot past the
@@ -4586,7 +4707,7 @@ void FPSStudioParticleEditorPlugin::_remove_selected_emitter() {
 	}
 	// Tracks nested under the removed one go with it: count what stays.
 	Vector<Node *> particle_emitters;
-	_collect_emitters(effect, particle_emitters);
+	collect_tracks(effect, particle_emitters);
 	int remaining = 0;
 	for (Node *candidate : particle_emitters) {
 		if (candidate != emitter && !emitter->is_ancestor_of(candidate)) {
@@ -4594,7 +4715,7 @@ void FPSStudioParticleEditorPlugin::_remove_selected_emitter() {
 		}
 	}
 	if (remaining == 0 && !particle_emitters.is_empty()) {
-		EditorNode::get_singleton()->show_warning(TTR("A particle effect must keep at least one emitter. Add another emitter before removing this one."));
+		EditorNode::get_singleton()->show_warning(TTR("A particle effect must keep at least one track. Add another emitter or track before removing this one."));
 		return;
 	}
 	Vector<Node *> emitters;
@@ -5035,11 +5156,12 @@ void FPSStudioParticleEditorPlugin::_load_particle_scene(const String &p_path) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Could not instantiate particle effect from %s."), p_path));
 		return;
 	}
+	// Any timeline track will do: an effect may be only trails, or a light.
 	Vector<Node *> emitters;
-	_collect_emitters(particle_scene, emitters);
+	collect_tracks(particle_scene, emitters);
 	if (emitters.is_empty()) {
 		memdelete(particle_scene);
-		EditorNode::get_singleton()->show_warning(TTR("The selected scene does not contain a 3D particle emitter."));
+		EditorNode::get_singleton()->show_warning(TTR("The selected scene does not contain a 3D particle emitter or another effect track."));
 		return;
 	}
 	particle_scene = _convert_to_effect_root(particle_scene);
@@ -5890,6 +6012,16 @@ void FPSStudioParticleEditorPlugin::_frame_preview() {
 			} else {
 				bounds = bounds.merge(emitter_bounds);
 			}
+		}
+		Vector<Node *> tracks;
+		collect_tracks(root, tracks);
+		for (Node *track : tracks) {
+			if (!Object::cast_to<Trail3D>(track)) {
+				continue;
+			}
+			const AABB trail_bounds = get_trail_world_bounds(track);
+			bounds = bounds_valid ? bounds.merge(trail_bounds) : trail_bounds;
+			bounds_valid = true;
 		}
 		if (bounds_valid) {
 			preview_camera_target = bounds.get_center();
@@ -8042,11 +8174,13 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	add_emitter_menu->get_popup()->add_item(TTR("Camera Shake"), PARTICLE_EVENT_SHAKE);
 	add_emitter_menu->get_popup()->add_item(TTR("Decal"), PARTICLE_EVENT_DECAL);
 	add_emitter_menu->get_popup()->add_item(TTR("Damage"), PARTICLE_EVENT_DAMAGE);
+	add_emitter_menu->get_popup()->set_item_tooltip(-1, TTR("Area damage with falloff and cover checks; calls take_damage() on what it hits."));
 	add_emitter_menu->get_popup()->add_item(TTR("Spawn Effect"), PARTICLE_EVENT_SPAWN);
 	add_emitter_menu->get_popup()->add_item(TTR("Beam"), PARTICLE_EVENT_BEAM);
+	add_emitter_menu->get_popup()->add_item(TTR("Trail"), PARTICLE_EVENT_TRAIL);
+	add_emitter_menu->get_popup()->set_item_tooltip(-1, TTR("A ribbon left behind a moving point (Trail3D): tracer, rocket smoke, spark streaks, sword swing. It can fly by itself (velocity, gravity, orbit, several copies) or follow a moving source."));
 	add_emitter_menu->get_popup()->add_item(TTR("Splatter Decals"), PARTICLE_EVENT_SPLATTER);
 	add_emitter_menu->get_popup()->add_item(TTR("Screen Flash"), PARTICLE_EVENT_SCREEN_FLASH);
-	add_emitter_menu->get_popup()->set_item_tooltip(-1, TTR("Area damage with falloff and cover checks; calls take_damage() on what it hits."));
 	add_emitter_menu->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_add_emitter_menu_pressed));
 	emitter_header->add_child(add_emitter_menu);
 	duplicate_emitter_button = memnew(Button);
@@ -8169,9 +8303,9 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 		view_popup->add_check_item(TTR("Performance Info"), 18);
 		view_popup->set_item_checked(view_popup->get_item_index(18), preview_show_perf);
 		view_popup->set_item_tooltip(view_popup->get_item_index(18), TTR("Estimated GPU and CPU cost of the effect over the preview, with what makes it expensive (red = heavy)."));
-		view_popup->add_check_item(TTR("Damage & Shake Radius"), 14);
+		view_popup->add_check_item(TTR("Event Ranges & Trail Paths"), 14);
 		view_popup->set_item_checked(view_popup->get_item_index(14), preview_show_radii);
-		view_popup->set_item_tooltip(view_popup->get_item_index(14), TTR("Rings around Damage (red) and Camera Shake (blue) events: inner = full strength, outer = fade out."));
+		view_popup->set_item_tooltip(view_popup->get_item_index(14), TTR("Rings around Damage (red) and Camera Shake (blue) events (inner = full strength, outer = fade out), and the flight path of flying trails (without spread)."));
 		view_popup->add_separator(TTR("Events"));
 		view_popup->add_check_item(TTR("Sound"), 16);
 		view_popup->set_item_checked(view_popup->get_item_index(16), preview_play_sound);

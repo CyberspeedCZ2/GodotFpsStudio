@@ -6,6 +6,7 @@
 	<description>
 		Groups [GPUParticles3D] and [CPUParticles3D] emitters into one effect, as authored in the Godot FPS Studio Particle workspace. Each emitter can start after a delay and emit for a limited time (see [method set_emitter_delay] and [method set_emitter_duration]); the effect drives those timings when played, emits [signal finished] once every particle has died and can free itself.
 		Besides emitters, these child nodes are played as timed events: [Light3D] (a flash whose energy follows the [code]particle_effect_curve[/code] metadata [Curve] over its duration, or stays on with optional [code]particle_effect_flicker[/code] when the duration is [code]0[/code]), [AudioStreamPlayer3D] (played at its start time, [code]particle_effect_pitch_random[/code] randomizes the pitch), [CameraShake3D] and [Decal] (fades out over the last [code]particle_effect_fade[/code] part of its duration, or stays when the duration is [code]0[/code]). Hidden emitters and events are muted.
+		A [Trail3D] child is a trail track: it emits over its window and its head can fly from where it was placed, set by metadata in the effect's space: [code]particle_effect_trail_velocity[/code] and [code]particle_effect_trail_gravity[/code] ([Vector3]), [code]particle_effect_trail_drag[/code] (1/s), [code]particle_effect_trail_spread[/code] (degrees) and [code]particle_effect_trail_speed_random[/code] (0–1), [code]particle_effect_trail_orbit[/code] (degrees per second around the parent's Y axis), [code]particle_effect_trail_count[/code] (copies flying at once, made as internal children), [code]particle_effect_trail_seed[/code] ([code]0[/code] = a new flight each play) and [code]particle_effect_trail_to_target[/code] (flies at [method set_target_position] and stops there). The effect advances the trail itself, so a seek or a stop gives the same ribbon as playing.
 		Typical one-shot usage from game code:
 		[codeblock]
 		const IMPACT = preload("res://effects/bullet_impact.tscn")
@@ -236,7 +237,7 @@
 			<return type="void" />
 			<param index="0" name="position" type="Vector3" />
 			<description>
-				Aims every [EffectBeam3D] of the effect at a point in world space.
+				Aims every [EffectBeam3D] of the effect at a point in world space, and gives [Trail3D] tracks with [code]particle_effect_trail_to_target[/code] a point to fly to (they stop there). [method spawn] and [method spawn_attached] clear the target.
 			</description>
 		</method>
 		<method name="set_wind" qualifiers="static">

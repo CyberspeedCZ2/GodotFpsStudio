@@ -7,7 +7,10 @@ extends EditorPlugin
 
 const OUT := "res://_particle_editor_test/"
 # FPSParticlePresets::PRESET_MAX in engine/editor/fps_studio/particle_presets.h.
-const PRESET_COUNT := 25
+const PRESET_COUNT := 29
+# Trail3D presets (PRESET_TRACER_TRAIL...PRESET_ENERGY_SWIRL) and the Add menu id of a Trail track.
+const TRAIL_PRESETS := [25, 26, 27, 28]
+const ADD_TRAIL_ID := 209
 var passed := 0
 var failed: Array[String] = []
 var screens: Array = []
@@ -29,6 +32,18 @@ func frames(n: int) -> void:
 func _enter_tree() -> void:
 	main_screen_changed.connect(func(n): screens.append(n))
 	_run.call_deferred()
+
+
+# Also internal children (the Particle preview lives in them).
+func _all(type: String, node: Node = null, out: Array = []) -> Array:
+	if node == null:
+		node = get_tree().root
+		out = []
+	if node.is_class(type):
+		out.append(node)
+	for child in node.get_children(true):
+		_all(type, child, out)
+	return out
 
 
 func _find(type: String) -> Array:
@@ -110,6 +125,47 @@ func _run() -> void:
 		check((not code.is_empty() and code[0].visible) == step[2], "code editor shown=%s for %s" % [step[2], String(step[0]).get_file()])
 	var code_edits: Array = _find("ShaderTextEditor")[0].find_children("*", "CodeEdit", true, false) if not _find("ShaderTextEditor").is_empty() else []
 	check(not code_edits.is_empty() and code_edits[0].text.contains("shader_type particles"), "code editor holds the shader source")
+
+	# --- trails: presets, Add > Trail, its card and the preview ---------------
+	# Last: adding a track leaves the effect with unsaved changes (Open asks first).
+	for preset in TRAIL_PRESETS:
+		if preset >= baked.size():
+			check(false, "trail preset %d baked" % preset)
+			continue
+		var trail_scene: PackedScene = ResourceLoader.load(baked[preset], "", ResourceLoader.CACHE_MODE_IGNORE)
+		var trail_effect = trail_scene.instantiate()
+		check(trail_effect.find_children("*", "Trail3D", false, false).size() > 0, "%s has Trail3D tracks" % baked[preset].get_file())
+		trail_effect.free()
+	plugin.open_effect(baked[26]) # Debris Trails: eight flying copies per track.
+	await frames(60)
+	var flying := _all("Trail3D").filter(func(t): return t.is_inside_tree() and t.get_current_length() > 0.05)
+	check(flying.size() >= 2, "preview draws flying trails (%d)" % flying.size())
+	var add_menus := _find("MenuButton").filter(func(m): return m.text == "Add" and m.get_popup().get_item_index(ADD_TRAIL_ID) >= 0)
+	check(add_menus.size() == 1, "Add menu offers Trail")
+	if add_menus.size() == 1:
+		add_menus[0].get_popup().id_pressed.emit(ADD_TRAIL_ID)
+		await frames(30)
+		var listed := false
+		for tree in _find("Tree"):
+			var item: TreeItem = tree.get_root().get_first_child() if tree.get_root() else null
+			while item:
+				if tree.columns > 1 and item.get_text(1) == "Trail" and item.get_text(0).begins_with("Trail"):
+					listed = true
+				item = item.get_next()
+		check(listed, "new Trail track is listed")
+		var cards := _find("FoldableContainer").filter(func(c): return c.title == "Trail" and c.is_visible_in_tree())
+		check(cards.size() == 1, "Trail card shown in the module stack")
+		var create := _find("Button").filter(func(b): return b.text == "Create Textured Trail Material" and b.is_visible_in_tree())
+		check(create.size() == 1, "Create Textured Trail Material button")
+		if create.size() == 1:
+			create[0].pressed.emit()
+			await frames(10)
+			var custom := _all("Trail3D").filter(func(t): return t.is_inside_tree() and t.material_mode == 2 and t.material != null and String(t.material.shader.code).contains("breakup_texture"))
+			var modes := _all("Trail3D").filter(func(t): return t.is_inside_tree() and t.name == "Trail").map(func(t): return [t.material_mode, t.material != null])
+			check(custom.size() >= 1, "trail material created (custom mode with the trail shader) %s" % str(modes))
+		await frames(60)
+		var new_trails := _all("Trail3D").filter(func(t): return t.is_inside_tree() and t.name == "Trail" and t.get_current_length() > 0.05)
+		check(new_trails.size() >= 1, "new trail flies in the preview")
 
 	# --- back to Level with a scene --------------------------------------------
 	EditorInterface.set_main_screen_editor("3D")

@@ -615,6 +615,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _apply_compact_layout();
 	void _apply_workspace_theme();
 	void _update_event_radii();
+	void _add_trail_path_overlay(Node *p_source, Node *p_trail, bool p_selected);
 	void _toggle_bottom_floating();
 	void _on_bottom_window_visibility_changed(bool p_visible);
 	void _on_bottom_tab_changed(int p_tab);

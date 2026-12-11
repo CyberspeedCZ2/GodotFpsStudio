@@ -42,6 +42,18 @@ public:
 	// Dictionary property -> parameter name: at play the property is multiplied
 	// by that effect parameter ("amount_ratio", "process/initial_velocity_max"...).
 	static constexpr const char *META_PARAMETER_LINKS = "particle_effect_parameter_links";
+	// Trail3D tracks: the trail head flies from where it is authored (in its
+	// parent's space) while the trail emits. Seeds and counts are per play.
+	static constexpr const char *META_TRAIL_VELOCITY = "particle_effect_trail_velocity"; // Vector3, m/s.
+	static constexpr const char *META_TRAIL_SPREAD = "particle_effect_trail_spread"; // Degrees of random cone around the velocity.
+	static constexpr const char *META_TRAIL_SPEED_RANDOM = "particle_effect_trail_speed_random"; // 0..1 of the speed.
+	static constexpr const char *META_TRAIL_GRAVITY = "particle_effect_trail_gravity"; // Vector3, m/s^2.
+	static constexpr const char *META_TRAIL_DRAG = "particle_effect_trail_drag"; // 1/s, slows the flight.
+	static constexpr const char *META_TRAIL_ORBIT = "particle_effect_trail_orbit"; // Degrees/s around the parent's Y axis.
+	static constexpr const char *META_TRAIL_COUNT = "particle_effect_trail_count"; // Copies flying at once (1..32); orbiting copies spread evenly around the circle.
+	static constexpr const char *META_TRAIL_SEED = "particle_effect_trail_seed"; // int; 0 = a new random flight each play. Trails with the same seed fly the same way.
+	static constexpr const char *META_TRAIL_TO_TARGET = "particle_effect_trail_to_target"; // bool: flies at set_target_position() and stops there (tracers).
+	static constexpr const char *META_TRAIL_PREVIEW_SEED = "_fps_trail_seed"; // Seed the Particle preview gives trails without their own.
 
 	enum EventKind {
 		EVENT_NONE,
@@ -54,6 +66,7 @@ public:
 		EVENT_BEAM, // EffectBeam3D: fades in and out over its duration, like a light.
 		EVENT_SPLATTER, // SplatterDecals3D: decals where drops land.
 		EVENT_SCREEN_FLASH, // ScreenFlash3D.
+		EVENT_TRAIL, // Trail3D: emits over its window and may fly (META_TRAIL_*).
 	};
 
 private:
@@ -83,11 +96,26 @@ private:
 		bool cancelled = false; // stop() came before its start: a light / decal that never shows.
 		double fade_from = -1.0; // stop() fades a continuous light / decal out from this time...
 		double fade_length = 0.0; // ...over this many seconds.
+		// Trails.
+		double tail = 0.0; // Seconds the trail stays visible after it stops emitting.
+		bool trail_moves = false;
+		bool trail_to_target = false;
+		Vector3 trail_velocity; // This play's start velocity (spread and speed applied).
+		Vector3 trail_gravity;
+		real_t trail_drag = 0.0;
+		real_t trail_orbit = 0.0; // Radians/s.
+		real_t trail_phase = 0.0; // Radians: copies of an orbiting trail spread around the circle.
+		ObjectID trail_source; // Copies (META_TRAIL_COUNT) follow the authored trail's node.
+		double trail_end = -1.0; // When the trail stopped emitting (window end, arrival, stop()).
 	};
 	struct EventBase {
 		real_t energy = 1.0;
 		real_t alpha = 1.0;
 		real_t pitch = 1.0;
+		Transform3D transform; // Trails: where the head starts.
+		Transform3D placed; // Where the effect last put the trail (anything else moved it).
+		real_t transparency = 0.0;
+		bool emitting = true;
 	};
 
 	bool autoplay = true;
@@ -124,6 +152,10 @@ private:
 	Dictionary play_parameters; // Values set for this play (set_parameter()).
 	Vector3 emission_direction; // World direction the emitters' +Y is turned to; zero = authored.
 	Vector3 inherited_velocity;
+	Vector3 target_position;
+	bool has_target = false;
+	uint64_t trail_play_seed = 0;
+	HashMap<ObjectID, LocalVector<ObjectID>> trail_copies; // Authored trail -> its internal copies.
 	real_t lod_amount = 0.35;
 	double lod_elapsed = 0.0;
 	uint64_t play_serial = 0; // Play order, oldest effects are recycled first.
@@ -141,6 +173,13 @@ private:
 	void _collect_emitters(Node *p_node);
 	void _drop_sub_emitter_targets();
 	void _update_events();
+	void _collect_trail(Node *p_trail, const EventState &p_event);
+	void _setup_trail_flight(EventState &r_event, Node *p_trail, uint64_t p_seed);
+	Vector3 _get_trail_offset(const EventState &p_event, double p_time, bool &r_arrived) const;
+	void _place_trail(const EventState &p_event, double p_local);
+	void _advance_trails(double p_delta);
+	void _rebuild_trails(double p_time);
+	void _free_trail_copies();
 	static void _set_emitter_emitting(Node *p_emitter, bool p_emitting, bool p_restart);
 	double _get_max_lifetime() const;
 	void _update(double p_delta);
@@ -217,8 +256,16 @@ public:
 	Dictionary get_parameters() const;
 	void set_parameter(const StringName &p_name, double p_value);
 	double get_parameter(const StringName &p_name) const;
-	// Aims every beam of the effect at a point in world space.
+	// Aims every beam of the effect at a point in world space; trails with
+	// Fly to Target head there and stop on arrival (bullet tracers).
 	void set_target_position(const Vector3 &p_position);
+	// Seconds a trail track (Trail3D) stays visible after it stops emitting.
+	static double get_trail_tail(const Node *p_trail);
+	// Where a trail track's head is p_time seconds into its flight, in its
+	// parent's space, flying along its authored velocity (no spread, no
+	// target). For editor previews of the flight path.
+	static Vector3 get_trail_flight_position(const Node *p_trail, double p_time);
+	static Vector3 compute_trail_offset(const Vector3 &p_start, const Vector3 &p_velocity, const Vector3 &p_gravity, real_t p_drag, real_t p_orbit, real_t p_time, real_t p_phase = 0.0);
 	// Turns the emitters so their +Y points along this world direction (the
 	// way debris flies off a surface hit at an angle); lights and decals stay.
 	// Zero gives the authored directions back. For this play only.

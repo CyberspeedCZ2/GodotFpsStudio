@@ -84,6 +84,15 @@ public:
 	void rebuild();
 	void clear();
 
+	// FPS Studio: a ParticleEffect3D drives its trails on the effect's clock
+	// (pause, speed_scale, timeline seek). With external update on, the trail
+	// no longer advances by itself each frame; advance() moves it by p_delta.
+	// p_interpolated reads the physics-interpolated transform (a trail on a
+	// moving body); off when the caller sets the position itself each frame.
+	void set_external_update(bool p_enable);
+	bool is_external_update() const;
+	void advance(real_t p_delta, bool p_interpolated = true);
+
 	// Trail3D
 
 	enum LimitMode {
@@ -169,6 +178,7 @@ private:
 	real_t _last_pinned_u = 0.0;
 	Vector3 _previous_position;
 	bool _transform_changed = false;
+	bool external_update = false;
 	bool _has_one_shot_connection = false;
 	void _ensure_frame_pre_draw_connection(bool p_is_one_shot);
 
@@ -178,6 +188,7 @@ private:
 	void _ensure_material();
 	void _init_clear_mesh();
 	void _process_trail();
+	void _step_trail(real_t p_delta, bool p_interpolated);
 	void _encode_vertex(const Vector3 &p_vertex, int p_index, uint8_t *buffer);
 	uint32_t _encode_normal(const Vector3 &p_normal);
 	void _write_normal(const uint32_t p_normal, int p_index, uint8_t *buffer);

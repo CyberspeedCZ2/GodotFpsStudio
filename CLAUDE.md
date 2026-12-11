@@ -179,3 +179,13 @@ Uživatel chtěl z bety 5 na vydanou 4.8. Větev vychází z `godot-4.8-beta5`; 
 - `build_macos.sh`: výchozí `GODOT_VERSION_STATUS=stable` (`--version` dá `4.8.stable.custom_build`).
 - Ověřeno headless: build bez nových varování, `RT OK 68/68`, `ED OK 55/55`, hra 600 snímků bez chyb a úniků. **V GUI neověřeno**, do `main` zatím nesloučeno (stejně jako beta).
 - Prázdný `ConcavePolygonShape3D` (CollisionShape3D přidaný k autu v rozpracovaném `fps_level.tscn`, herní větev `add/auto-model`) hlásil v editoru `array_len == 0` v `add_surface_from_arrays`: `ConcavePolygonShape3D::get_debug_arraymesh_faces` stavěl mesh i bez trojúhelníků (chyba upstreamu, gizmo kolize ji volá s Debug Fill). Teď vrací prázdný mesh. Model `auto.glb` je v pořádku. Binárka nemá symboly, `lldb` na `_err_print_error` nechytí; hledat staticky nebo dev buildem.
+
+## Trail3D v Particle (2026-12-11, větev `godot-4.8-stable`)
+Uživatel: „aplikuj nové věci u Trail3D, rozšiř particle“ (z novinek 4.8). Ověřeno headless (`RT OK 82/82`, `ED OK 70/70`) a snímky z herního okna (Debris Trails, Melee Swing, Energy Swirl); **v GUI neověřeno**.
+- **`Trail3D`** (upstream) má `set_external_update`/`advance(delta, interpolated)` (nebindované): efekt posouvá stopu svými hodinami (pauza, `speed_scale`, seek).
+- **`ParticleEffect3D`**: událost `EVENT_TRAIL`, let hlavy z metadat `particle_effect_trail_*` (rychlost, gravitace, odpor, rozptyl, orbit kolem Y, počet kopií, seed, let k cíli přes `set_target_position`). Kopie jsou interní sourozenci (`INTERNAL_MODE_BACK`, `<jméno>_copyN`); procházení stop v runtime je **bez interních potomků** (`get_child_count(false)`), jinak kopie znovu sebraly let originálu a letěly všechny stejně. `seek` stopy přehraje znovu (`_rebuild_trails`, kroky 1/60 s).
+- **`set_material` na Trail3D funguje jen v režimu Custom**: nejdřív `material_mode = CUSTOM`, pak materiál (jinak se tiše zahodí).
+- Editor: Add → Trail (id 209), karta Trail (Shape/Look/Length/Flight), Create Textured Trail Material (shader v `particle_module_stack.cpp`), tečkovaná dráha letu (View id 14 „Event Ranges & Trail Paths“), náhled rámuje i podle stop, efekt smí mít jen stopy (načtení, mazání poslední stopy).
+- Presety 25–28: Tracer (Trail to Target), Debris Trails, Melee Swing, Energy Swirl; Rocket Trail má navíc `ExhaustRibbon`.
+- V editorovém testu je sekce stop na konci (Add → Trail nechá efekt neuložený a další Open by se ptal). Náhled Particle je v interních uzlech, `find_children` ho nenajde (test má `_all`).
+- Herní část novinek 4.8 (tracer u zbraní, texture streaming, contact shadows, multi-bounce AO, `get_velocity_at_position`, `intersect_ray_into`) zatím neudělána.

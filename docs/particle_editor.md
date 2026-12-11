@@ -131,6 +131,7 @@ Záložka **Timeline** zobrazuje stopu pro každý emitor a událost: plný pruh
 | Beam | `EffectBeam3D` | pás mezi stopou a koncovým bodem, který se vždy natáčí ke kameře: elektrický oblouk, laser, stopa střely; během délky slábne (nebo podle křivky), délka 0 = svítí pořád |
 | Splatter Decals | `SplatterDecals3D` | decaly tam, kam dopadnou kapky (krev za zásahem): paprsky v kuželu a decal na každém zasaženém povrchu |
 | Screen Flash | `ScreenFlash3D` | krátký záblesk barvy přes celý obraz, slabší se vzdáleností od kamery |
+| Trail | `Trail3D` (novinka Godotu 4.8) | souvislá stuha za letící hlavou: stopa střely, kouř za troskou, máchnutí čepelí, kroužící aura; během okna stopy kreslí, pak dobledne |
 
 **Beam:** karta má začátek a konec, šířku, zúžení ke konci, barvu, jas, přepínač Additive, texturu podél paprsku (opakování na metr, rolování) a **Wobble** (vlnění do stran, vln na metr a rychlost; vysoká rychlost bliká jako elektřina). Ze hry se paprsek míří přes `effect.set_target_position(bod)`:
 
@@ -142,6 +143,23 @@ fx.set_target_position(hit_position)
 **Splatter Decals:** nastav stejný směr a rozptyl jako emitoru kapek. Každý decal se objeví, až by tam kapka rychlostí **Drop Speed** doletěla, zůstane **Stays** sekund a zmizí. Funguje jen ve spuštěné hře (paprsky potřebují fyziku levelu). Najednou existuje nejvýš 64 takových decalů, starší uvolní místo.
 
 **Screen Flash:** plná síla do **Full Strength Radius** od kamery, k **Fade Out Radius** slábne na nulu. V náhledu Particle se ukáže, při náhledu v Level editoru ne.
+
+**Trail:** karta má části **Shape** (šířka, šířka a barva od hlavy k ocasu, natočení ke kameře), **Look** (barva, režim Add/Mix/Custom, vlastní materiál), **Length** (omezení délkou života nebo maximální délkou, délka segmentu, mapování textury) a **Flight**:
+
+- **Start Position**, **Velocity**, **Gravity** a **Drag** jsou v prostoru efektu (+Y nahoru). Hlava letí po balistické dráze, odpor ji brzdí.
+- **Spread** (kužel kolem rychlosti ve stupních) a **Speed Random** dávají každému přehrání jiný směr, **Seed** 0 = pokaždé jinak, jiné číslo = vždy stejně.
+- **Orbit around Y** (°/s) točí hlavu kolem osy Y efektu: posunutá Start Position + orbit = máchnutí nebo kroužení.
+- **Count (Copies)** pustí najednou až 32 kopií stopy (každá letí po svém, při orbitu rozložené po kruhu). Kopie jsou interní uzly, ve scéně je jen jedna stopa.
+- **Fly to Target** letí rovně k bodu z `set_target_position()` rychlostí Velocity a tam se zastaví (stopa kulky); bez cíle letí podél Velocity.
+
+**Create Textured Trail Material** vytvoří `ShaderMaterial` s texturou podél stopy, měkkými okraji, HDR jasem, rolováním, šumem, který stuhu trhá (kouř), a měkkým dotykem se stěnou. Trail3D přijme vlastní materiál jen v režimu Custom, tlačítko ho přepne samo. Dráhu letu ukazuje v náhledu tečkovaná čára (**View → Event Ranges & Trail Paths**). Efekt může obsahovat jen stopy, bez emitoru částic.
+
+```gdscript
+var tracer := ParticleEffect3D.spawn(TRACER, level, Transform3D(Basis(), muzzle_position))
+tracer.set_target_position(hit_position)
+```
+
+Ve hře se rychlost a gravitace stopy násobí velikostí efektu (`effect_scale`, `spawn(..., scale)`), barva tónem (`tint`). Nepřetržitá stopa bez cíle (délka 0) se při vyřazení rozpočtem jen uspí jako smyčkové efekty.
 
 **Spawn Effect:** scéna s kořenem `ParticleEffect3D` se přehraje ze zásobníku efektů (`ParticleEffect3D.spawn`) vedle tohoto efektu a s volbou **Use This Effect's Tint and Scale** převezme jeho barvu a velikost. Jiná scéna (např. `RigidBody3D` úlomek) se vytvoří jen ve spuštěné hře. V náhledu se vnořený efekt ukáže od chvíle, kdy událost nastane; při skoku časem za ni se nepřehraje.
 
@@ -182,6 +200,12 @@ Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, 
 | Environment | Electric Sparks | opakované modré jiskry s kolizí, elektrický oblouk, blikající světlo, zvuk |
 | Environment | Dust Puff (Landing) | plochý prstenec prachu po zemi (dopad, těžký krok) |
 | Environment | Ambient Dust | pomalu poletující prach v prostoru 6 × 3 × 6 m |
+| Weapons | Tracer (Trail to Target) | zářící pruh, který letí od hlavně k bodu zásahu a tam se zastaví (`set_target_position`) |
+| Weapons | Melee Swing | máchnutí čepelí (páčidlo, nůž) kolem +Y efektu za 0,22 s; rovinu určuje otočení efektu |
+| Explosions & Fire | Debris Trails | osm hořících kusů z výbuchu, každý s ohnivou hlavou a roztrhaným kouřem, padají s gravitací |
+| Environment | Energy Swirl | nepřetržitá aura ze stop kroužících ve dvou prstencích s měkkým světlem (pickupy, nabíječky, teleporty) |
+
+Preset Rocket Trail má navíc stopu **ExhaustRibbon** (horký pás výfuku za raketou).
 
 Decaly v presetech promítají podél své osy −Y (u zásahů do povrchu s normálou +Y), díry po kulkách zůstanou 12 s, spálenina 20 s, krev 15 s a pak se rozplynou. Efekt žije, dokud decal nezmizí, takže se do zásobníku (pooling) vrátí až potom.
 

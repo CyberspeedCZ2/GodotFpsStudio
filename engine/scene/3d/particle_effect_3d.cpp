@@ -19,6 +19,8 @@
 #include "scene/3d/effect_spawner_3d.h"
 #include "scene/3d/screen_flash_3d.h"
 #include "scene/3d/splatter_decals_3d.h"
+#include "scene/3d/trail_3d.h"
+#include "core/math/random_pcg.h"
 #include "scene/3d/physics/animatable_body_3d.h"
 #include "scene/3d/gpu_particles_3d.h"
 #include "core/math/convex_hull.h"
@@ -84,6 +86,9 @@ ParticleEffect3D::EventKind ParticleEffect3D::get_event_kind(const Node *p_node)
 	if (Object::cast_to<ScreenFlash3D>(p_node)) {
 		return EVENT_SCREEN_FLASH;
 	}
+	if (Object::cast_to<Trail3D>(p_node)) {
+		return EVENT_TRAIL;
+	}
 	return EVENT_NONE;
 }
 
@@ -137,6 +142,21 @@ void ParticleEffect3D::get_track_window(const Node *p_node, double &r_start, dou
 	const double duration = get_event_duration(p_node, get_event_kind(p_node));
 	r_active_end = duration > 0.0 ? r_start + duration : -1.0;
 	r_visual_end = r_active_end;
+	if (r_active_end >= 0.0 && Object::cast_to<Trail3D>(p_node)) {
+		r_visual_end += get_trail_tail(p_node); // The trail shrinks away after it stops.
+	}
+}
+
+// A trail limited by time shrinks over its lifetime once it stops; one
+// limited by length would stay, so the effect fades it out quickly.
+static constexpr double TRAIL_LENGTH_FADE = 0.3;
+
+double ParticleEffect3D::get_trail_tail(const Node *p_trail) {
+	const Trail3D *trail = Object::cast_to<Trail3D>(p_trail);
+	if (!trail) {
+		return 0.0;
+	}
+	return trail->get_limit_mode() == Trail3D::LIMIT_MODE_LIFETIME ? MAX(0.0, double(trail->get_lifetime())) : TRAIL_LENGTH_FADE;
 }
 
 static bool is_track_enabled(const Node *p_node) {
@@ -231,12 +251,25 @@ void ParticleEffect3D::_collect_emitters(Node *p_node) {
 		} else if (event.kind == EVENT_SPAWN) {
 			// What an earlier editor preview spawned ends with that preview.
 			Object::cast_to<EffectSpawner3D>(p_node)->clear_editor_spawned();
+		} else if (event.kind == EVENT_TRAIL) {
+			event.tail = get_trail_tail(p_node);
 		}
-		events.push_back(event);
-		// Remember the authored values once; the effect animates them.
-		if (!event_bases.has(event.id)) {
+		if (event.kind != EVENT_TRAIL) {
+			events.push_back(event);
+		}
+		// Remember the authored values once; the effect animates them. A trail
+		// is read again whenever the effect is not moving it (not playing):
+		// a script may place it between plays.
+		const EventBase *known = event_bases.getptr(event.id);
+		const bool trail_moved = known && event.kind == EVENT_TRAIL && Object::cast_to<Node3D>(p_node)->get_transform() != known->placed;
+		if (!known || (event.kind == EVENT_TRAIL && (!playing || trail_moved))) {
 			EventBase base;
-			if (Light3D *light = Object::cast_to<Light3D>(p_node)) {
+			if (Trail3D *trail = Object::cast_to<Trail3D>(p_node)) {
+				base.transform = trail->get_transform();
+				base.placed = base.transform;
+				base.transparency = trail->get_transparency();
+				base.emitting = trail->is_emitting();
+			} else if (Light3D *light = Object::cast_to<Light3D>(p_node)) {
 				base.energy = light->get_param(Light3D::PARAM_ENERGY);
 			} else if (Decal *decal = Object::cast_to<Decal>(p_node)) {
 				base.alpha = decal->get_modulate().a;
@@ -245,9 +278,13 @@ void ParticleEffect3D::_collect_emitters(Node *p_node) {
 			}
 			event_bases.insert(event.id, base);
 		}
+		if (event.kind == EVENT_TRAIL) {
+			_collect_trail(p_node, event);
+		}
 	}
-	for (int i = 0; i < p_node->get_child_count(); i++) {
-		_collect_emitters(p_node->get_child(i));
+	// Not internal children: trail copies are played through their trail.
+	for (int i = 0; i < p_node->get_child_count(false); i++) {
+		_collect_emitters(p_node->get_child(i, false));
 	}
 	if (p_node == this) {
 		_drop_sub_emitter_targets();
@@ -308,8 +345,8 @@ double ParticleEffect3D::get_total_duration() const {
 			}
 			total = MAX(total, visual_end);
 		}
-		for (int i = 0; i < node->get_child_count(); i++) {
-			stack.push_back(node->get_child(i));
+		for (int i = 0; i < node->get_child_count(false); i++) {
+			stack.push_back(node->get_child(i, false));
 		}
 	}
 	return total;
@@ -341,6 +378,7 @@ void ParticleEffect3D::play() {
 	culled = false;
 	emitters.clear();
 	events.clear();
+	trail_play_seed = uint64_t(Math::rand()) | (uint64_t(Math::rand()) << 32);
 	_collect_emitters(this);
 	// Fire, steam, a looping alarm light: these wait when they cannot play
 	// (distance, budget) and start again later instead of ending for good.
@@ -349,13 +387,23 @@ void ParticleEffect3D::play() {
 		resumable = resumable || state.visual_end < 0.0;
 	}
 	for (const EventState &event : events) {
-		resumable = resumable || (event.duration <= 0.0 && (event.kind == EVENT_LIGHT || event.kind == EVENT_SOUND || event.kind == EVENT_BEAM));
+		resumable = resumable || (event.duration <= 0.0 && (event.kind == EVENT_LIGHT || event.kind == EVENT_SOUND || event.kind == EVENT_BEAM || (event.kind == EVENT_TRAIL && !event.trail_to_target)));
 	}
 	if (_should_skip_play()) {
 		_skip_play();
 		return;
 	}
 	_apply_overrides();
+	for (const EventState &event : events) {
+		// Copies of a trail look like it, with this play's tint and scale.
+		Trail3D *source = event.trail_source.is_valid() ? Object::cast_to<Trail3D>(ObjectDB::get_instance(event.trail_source)) : nullptr;
+		Trail3D *copy = source ? Object::cast_to<Trail3D>(ObjectDB::get_instance(event.id)) : nullptr;
+		if (copy) {
+			copy->set_color(source->get_color());
+			copy->set_width(source->get_width());
+			copy->set_max_length(source->get_max_length());
+		}
+	}
 	for (EmitterState &state : emitters) {
 		Node *emitter = Object::cast_to<Node>(ObjectDB::get_instance(state.id));
 		if (emitter) {
@@ -482,14 +530,14 @@ void ParticleEffect3D::_apply_overrides() {
 	const bool neutral = play_tint.is_equal_approx(Color(1, 1, 1, 1)) && Math::is_equal_approx(play_scale, real_t(1.0));
 	const bool tinted = !play_tint.is_equal_approx(Color(1, 1, 1, 1));
 	LocalVector<Node *> stack;
-	for (int i = 0; i < get_child_count(); i++) {
-		stack.push_back(get_child(i));
+	for (int i = 0; i < get_child_count(false); i++) {
+		stack.push_back(get_child(i, false));
 	}
 	while (!stack.is_empty()) {
 		Node *node = stack[stack.size() - 1];
 		stack.resize(stack.size() - 1);
-		for (int i = 0; i < node->get_child_count(); i++) {
-			stack.push_back(node->get_child(i));
+		for (int i = 0; i < node->get_child_count(false); i++) {
+			stack.push_back(node->get_child(i, false));
 		}
 		// Wind and parameter links are per track: a track without them plays
 		// (or goes back to) its authored values when the look is neutral.
@@ -497,7 +545,7 @@ void ParticleEffect3D::_apply_overrides() {
 		const bool windy = wind_influence > 0.0 && !effect_wind.is_zero_approx();
 		const Variant links_meta = node->has_meta(META_PARAMETER_LINKS) ? node->get_meta(META_PARAMETER_LINKS) : Variant();
 		const Dictionary links = links_meta.get_type() == Variant::DICTIONARY ? Dictionary(links_meta) : Dictionary();
-		const bool is_target = !links.is_empty() || Object::cast_to<GPUParticles3D>(node) || Object::cast_to<CPUParticles3D>(node) || Object::cast_to<Light3D>(node) || Object::cast_to<Decal>(node) || Object::cast_to<CameraShake3D>(node) || Object::cast_to<RadialDamage3D>(node) || Object::cast_to<ScreenFlash3D>(node) || Object::cast_to<EffectBeam3D>(node);
+		const bool is_target = !links.is_empty() || Object::cast_to<GPUParticles3D>(node) || Object::cast_to<CPUParticles3D>(node) || Object::cast_to<Light3D>(node) || Object::cast_to<Decal>(node) || Object::cast_to<CameraShake3D>(node) || Object::cast_to<RadialDamage3D>(node) || Object::cast_to<ScreenFlash3D>(node) || Object::cast_to<EffectBeam3D>(node) || Object::cast_to<Trail3D>(node);
 		if (!is_target) {
 			continue;
 		}
@@ -572,6 +620,10 @@ void ParticleEffect3D::_apply_overrides() {
 			fx_override(node, authored, "color", "color", 1.0, &play_tint);
 			fx_override(node, authored, "width", "width", play_scale, nullptr);
 			fx_override(node, authored, "noise_amplitude", "noise_amplitude", play_scale, nullptr);
+		} else if (Object::cast_to<Trail3D>(node)) {
+			fx_override(node, authored, "color", "color", 1.0, &play_tint);
+			fx_override(node, authored, "width", "width", play_scale, nullptr);
+			fx_override(node, authored, "max_length", "max_length", play_scale, nullptr);
 		}
 		if (wind_influence > 0.0) {
 			// The wind as a steady push on top of the (scaled) gravity.
@@ -659,6 +711,8 @@ static void aim_beams(Node *p_node, const Vector3 &p_position) {
 }
 
 void ParticleEffect3D::set_target_position(const Vector3 &p_position) {
+	target_position = p_position;
+	has_target = true;
 	aim_beams(this, p_position);
 }
 
@@ -1983,7 +2037,15 @@ void ParticleEffect3D::stop() {
 	stop_end = elapsed + tail;
 	for (EventState &event : events) {
 		const double local = elapsed - event.delay;
-		if (event.kind != EVENT_LIGHT && event.kind != EVENT_DECAL && event.kind != EVENT_BEAM) {
+		if (event.kind == EVENT_TRAIL) {
+			// The trail stops growing now and shrinks away (a rocket that hit).
+			if (local < 0.0) {
+				event.cancelled = true;
+			} else {
+				event.fade_from = elapsed;
+				stop_end = MAX(stop_end, elapsed + event.tail);
+			}
+		} else if (event.kind != EVENT_LIGHT && event.kind != EVENT_DECAL && event.kind != EVENT_BEAM) {
 			event.started = true;
 		} else if (local < 0.0) {
 			event.cancelled = true;
@@ -2017,6 +2079,7 @@ void ParticleEffect3D::seek(double p_time) {
 			event.started = true;
 		}
 	}
+	_rebuild_trails(p_time);
 	_update_events();
 	for (EmitterState &state : emitters) {
 		Node *emitter = Object::cast_to<Node>(ObjectDB::get_instance(state.id));
@@ -2101,11 +2164,15 @@ void ParticleEffect3D::_update(double p_delta) {
 		}
 	}
 	_update_events();
+	_advance_trails(p_delta * speed_scale);
 	for (const EventState &event : events) {
-		if (event.duration <= 0.0) {
+		if (event.kind == EVENT_TRAIL && event.trail_end >= 0.0) {
+			// Arrived (tracer) or stopped: over once its tail has shrunk away.
+			total = MAX(total, event.trail_end + event.tail);
+		} else if (event.duration <= 0.0) {
 			infinite = true;
 		} else {
-			total = MAX(total, event.delay + event.duration);
+			total = MAX(total, event.delay + event.duration + event.tail);
 		}
 	}
 	if (emitters.is_empty() && events.is_empty()) {
@@ -2128,6 +2195,241 @@ void ParticleEffect3D::_update(double p_delta) {
 	}
 }
 
+// --- Trails -------------------------------------------------------------------
+// A Trail3D track draws a ribbon behind its own position. The effect turns it
+// on over its window and, with META_TRAIL_* motion, flies its head along a
+// path it can evaluate at any time (so seek() can redraw a trail). Copies
+// (META_TRAIL_COUNT) are internal siblings, never saved with the scene.
+
+static constexpr int TRAIL_MAX_COPIES = 32;
+
+void ParticleEffect3D::_free_trail_copies() {
+	for (KeyValue<ObjectID, LocalVector<ObjectID>> &entry : trail_copies) {
+		for (const ObjectID &id : entry.value) {
+			if (Node *copy = Object::cast_to<Node>(ObjectDB::get_instance(id))) {
+				copy->queue_free();
+			}
+		}
+	}
+	trail_copies.clear();
+}
+
+void ParticleEffect3D::_collect_trail(Node *p_trail, const EventState &p_event) {
+	Trail3D *trail = Object::cast_to<Trail3D>(p_trail);
+	trail->set_external_update(true); // Runs on the effect's clock from now on.
+	// A new play starts with no trail (a pooled effect moved since the last).
+	trail->set_emitting(false);
+	trail->clear();
+	const int count = CLAMP(int(p_trail->get_meta(META_TRAIL_COUNT, 1)), 1, TRAIL_MAX_COPIES);
+	// Its own seed as it is: two trails with the same seed fly together (a
+	// burning head and its smoke). Otherwise each trail flies its own way.
+	uint64_t seed = uint64_t(int64_t(p_trail->get_meta(META_TRAIL_SEED, 0)));
+	if (seed == 0) {
+		const uint64_t base_seed = p_trail->has_meta(META_TRAIL_PREVIEW_SEED) ? uint64_t(int64_t(p_trail->get_meta(META_TRAIL_PREVIEW_SEED))) : trail_play_seed;
+		seed = hash_murmur3_one_64(base_seed + uint64_t(String(p_trail->get_name()).hash()));
+	}
+
+	EventState original = p_event;
+	_setup_trail_flight(original, p_trail, seed);
+	events.push_back(original);
+
+	// The editor rebuilds copies every play (the track may have been edited);
+	// the game makes them once and reuses them.
+	LocalVector<ObjectID> &copies = trail_copies[p_trail->get_instance_id()];
+	bool rebuild = Engine::get_singleton()->is_editor_hint() || int(copies.size()) != count - 1;
+	for (const ObjectID &id : copies) {
+		rebuild = rebuild || !ObjectDB::get_instance(id);
+	}
+	if (rebuild) {
+		for (const ObjectID &id : copies) {
+			if (Node *old = Object::cast_to<Node>(ObjectDB::get_instance(id))) {
+				old->get_parent()->remove_child(old);
+				memdelete(old);
+			}
+		}
+		copies.clear();
+		Node *parent = p_trail->get_parent();
+		for (int i = 1; i < count && parent; i++) {
+			Trail3D *copy = Object::cast_to<Trail3D>(p_trail->duplicate(0));
+			if (!copy) {
+				break;
+			}
+			copy->remove_meta(META_TRAIL_COUNT);
+			copy->set_name(vformat("%s_copy%d", p_trail->get_name(), i));
+			parent->add_child(copy, false, Node::INTERNAL_MODE_BACK);
+			copies.push_back(copy->get_instance_id());
+		}
+	}
+	for (uint32_t i = 0; i < copies.size(); i++) {
+		Trail3D *copy = Object::cast_to<Trail3D>(ObjectDB::get_instance(copies[i]));
+		copy->set_external_update(true);
+		copy->set_visible(true);
+		copy->set_emitting(false);
+		copy->clear();
+		EventState state = p_event;
+		state.id = copy->get_instance_id();
+		state.trail_source = p_trail->get_instance_id();
+		_setup_trail_flight(state, p_trail, hash_murmur3_one_64(seed + i + 1));
+		state.trail_phase = Math::TAU * real_t(i + 1) / real_t(count);
+		events.push_back(state);
+	}
+}
+
+void ParticleEffect3D::_setup_trail_flight(EventState &r_event, Node *p_trail, uint64_t p_seed) {
+	RandomPCG rng(p_seed);
+	Vector3 velocity = p_trail->get_meta(META_TRAIL_VELOCITY, Vector3());
+	const real_t spread = Math::deg_to_rad(CLAMP(real_t(double(p_trail->get_meta(META_TRAIL_SPREAD, 0.0))), real_t(0.0), real_t(180.0)));
+	const real_t speed_random = CLAMP(real_t(double(p_trail->get_meta(META_TRAIL_SPEED_RANDOM, 0.0))), real_t(0.0), real_t(1.0));
+	const real_t speed = velocity.length();
+	if (speed > CMP_EPSILON && spread > 0.0) {
+		// A direction inside the cone, even over its solid angle.
+		const Vector3 axis = velocity / speed;
+		const real_t cos_angle = Math::lerp(real_t(1.0), Math::cos(spread), real_t(rng.randf()));
+		const real_t sin_angle = Math::sqrt(MAX(real_t(0.0), real_t(1.0) - cos_angle * cos_angle));
+		const real_t azimuth = real_t(rng.randf()) * Math::TAU;
+		const Vector3 side = axis.get_any_perpendicular();
+		const Vector3 up = axis.cross(side);
+		velocity = (axis * cos_angle + (side * Math::cos(azimuth) + up * Math::sin(azimuth)) * sin_angle) * speed;
+	}
+	if (speed_random > 0.0) {
+		velocity *= MAX(real_t(0.0), real_t(1.0) + speed_random * real_t(rng.randf() * 2.0 - 1.0));
+	}
+	// The game's effect_scale makes the whole flight bigger, like emitters'.
+	const real_t scale = Engine::get_singleton()->is_editor_hint() ? real_t(1.0) : effect_scale * spawn_scale;
+	r_event.trail_velocity = velocity * scale;
+	r_event.trail_gravity = Vector3(p_trail->get_meta(META_TRAIL_GRAVITY, Vector3())) * scale;
+	r_event.trail_drag = MAX(real_t(0.0), real_t(double(p_trail->get_meta(META_TRAIL_DRAG, 0.0))));
+	r_event.trail_orbit = Math::deg_to_rad(real_t(double(p_trail->get_meta(META_TRAIL_ORBIT, 0.0))));
+	r_event.trail_to_target = bool(p_trail->get_meta(META_TRAIL_TO_TARGET, false));
+	r_event.trail_moves = r_event.trail_to_target || !r_event.trail_velocity.is_zero_approx() || !r_event.trail_gravity.is_zero_approx() || !Math::is_zero_approx(r_event.trail_orbit);
+	r_event.trail_end = -1.0;
+	r_event.trail_phase = 0.0;
+}
+
+// Offset of the trail head from its authored position after p_time seconds of
+// flight, in the parent's space.
+Vector3 ParticleEffect3D::_get_trail_offset(const EventState &p_event, double p_time, bool &r_arrived) const {
+	r_arrived = false;
+	const real_t t = real_t(MAX(0.0, p_time));
+	const EventBase *base = event_bases.getptr(p_event.trail_source.is_valid() ? p_event.trail_source : p_event.id);
+	const Vector3 start = base ? base->transform.origin : Vector3();
+	const Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(p_event.id));
+	const Node3D *parent = node ? Object::cast_to<Node3D>(node->get_parent()) : nullptr;
+	if (p_event.trail_to_target && has_target && parent) {
+		// Straight at the target at the authored speed (a tracer); stops there.
+		const Vector3 target = parent->get_global_transform().affine_inverse().xform(target_position);
+		const Vector3 to_target = target - start;
+		const real_t distance = to_target.length();
+		const real_t speed = p_event.trail_velocity.length() > CMP_EPSILON ? p_event.trail_velocity.length() : real_t(150.0);
+		const real_t travel = speed * t;
+		if (travel >= distance) {
+			r_arrived = true;
+			return to_target;
+		}
+		return distance > CMP_EPSILON ? to_target * (travel / distance) : Vector3();
+	}
+	return compute_trail_offset(start, p_event.trail_velocity, p_event.trail_gravity, p_event.trail_drag, p_event.trail_orbit, t, p_event.trail_phase);
+}
+
+Vector3 ParticleEffect3D::compute_trail_offset(const Vector3 &p_start, const Vector3 &p_velocity, const Vector3 &p_gravity, real_t p_drag, real_t p_orbit, real_t p_time, real_t p_phase) {
+	const real_t t = MAX(real_t(0.0), p_time);
+	Vector3 offset;
+	const real_t k = p_drag;
+	if (k > real_t(0.0001)) {
+		// v' = g - k v: the speed eases to g / k.
+		const real_t decay = Math::exp(-k * t);
+		offset = p_gravity * (t / k) + (p_velocity - p_gravity / k) * ((1.0 - decay) / k);
+	} else {
+		offset = p_velocity * t + p_gravity * (0.5 * t * t);
+	}
+	if (!Math::is_zero_approx(p_orbit)) {
+		// Circles around the parent's Y axis (a swirl, or a swing when offset).
+		const Vector3 position = Basis(Vector3(0, 1, 0), p_phase + p_orbit * t).xform(p_start + offset);
+		return position - p_start;
+	}
+	return offset;
+}
+
+Vector3 ParticleEffect3D::get_trail_flight_position(const Node *p_trail, double p_time) {
+	const Node3D *trail = Object::cast_to<Node3D>(p_trail);
+	if (!trail) {
+		return Vector3();
+	}
+	const Vector3 start = trail->get_position();
+	return start + compute_trail_offset(start, p_trail->get_meta(META_TRAIL_VELOCITY, Vector3()), p_trail->get_meta(META_TRAIL_GRAVITY, Vector3()), MAX(real_t(0.0), real_t(double(p_trail->get_meta(META_TRAIL_DRAG, 0.0)))), Math::deg_to_rad(real_t(double(p_trail->get_meta(META_TRAIL_ORBIT, 0.0)))), real_t(p_time));
+}
+
+void ParticleEffect3D::_place_trail(const EventState &p_event, double p_local) {
+	Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(p_event.id));
+	const EventBase *base = event_bases.getptr(p_event.trail_source.is_valid() ? p_event.trail_source : p_event.id);
+	if (!node || !base) {
+		return;
+	}
+	Transform3D transform = base->transform;
+	if (p_event.trail_moves) {
+		bool arrived = false;
+		transform.origin += _get_trail_offset(p_event, p_local, arrived);
+	}
+	if (node->get_transform() != transform) {
+		node->set_transform(transform);
+	}
+	const_cast<EventBase *>(base)->placed = transform;
+}
+
+void ParticleEffect3D::_advance_trails(double p_delta) {
+	if (p_delta <= 0.0) {
+		return;
+	}
+	for (const EventState &event : events) {
+		if (event.kind != EVENT_TRAIL) {
+			continue;
+		}
+		if (Trail3D *trail = Object::cast_to<Trail3D>(ObjectDB::get_instance(event.id))) {
+			// A flying head is placed by the effect; otherwise the trail follows
+			// a (physics-interpolated) parent such as a rocket.
+			trail->advance(p_delta, !event.trail_moves);
+		}
+	}
+}
+
+void ParticleEffect3D::_rebuild_trails(double p_time) {
+	// seek(): redraw flying trails as they would be at p_time by replaying
+	// their recent flight in small steps. Others start empty.
+	double from = p_time;
+	bool any = false;
+	for (EventState &event : events) {
+		if (event.kind != EVENT_TRAIL) {
+			continue;
+		}
+		any = true;
+		event.trail_end = -1.0;
+		if (Trail3D *trail = Object::cast_to<Trail3D>(ObjectDB::get_instance(event.id))) {
+			trail->set_emitting(false);
+			trail->clear();
+			if (event.trail_moves) {
+				const double window = trail->get_limit_mode() == Trail3D::LIMIT_MODE_LIFETIME ? double(trail->get_lifetime()) + 0.1 : p_time;
+				from = MIN(from, MAX(event.delay, p_time - window));
+			}
+		}
+	}
+	if (!any) {
+		return;
+	}
+	const double step = 1.0 / 60.0;
+	const int steps = MIN(int(Math::ceil((p_time - from) / step)), 600);
+	const bool suppress = suppress_instant_events;
+	suppress_instant_events = true; // Sounds, damage, spawns: not from the replay.
+	for (int i = 0; i <= steps; i++) {
+		elapsed = p_time - (steps - i) * step;
+		_update_events();
+		if (i > 0) {
+			_advance_trails(step);
+		}
+	}
+	suppress_instant_events = suppress;
+	elapsed = p_time;
+}
+
 static real_t event_noise(uint64_t p_seed, double p_t) {
 	const double i = Math::floor(p_t);
 	const double f = p_t - i;
@@ -2148,7 +2450,8 @@ void ParticleEffect3D::_update_events() {
 		if (!node) {
 			continue;
 		}
-		const EventBase *base_ptr = event_bases.getptr(event.id);
+		// Trail copies share the authored trail's values.
+		const EventBase *base_ptr = event_bases.getptr(event.trail_source.is_valid() ? event.trail_source : event.id);
 		const EventBase base = base_ptr ? *base_ptr : EventBase();
 		const double local = elapsed - event.delay;
 		const bool continuous = event.duration <= 0.0;
@@ -2253,6 +2556,43 @@ void ParticleEffect3D::_update_events() {
 					}
 				}
 			} break;
+			case EVENT_TRAIL: {
+				Trail3D *trail = Object::cast_to<Trail3D>(node);
+				if (elapsed < 0.0) {
+					// Before the start, and at the end: empty, where it was authored.
+					trail->set_emitting(false);
+					trail->clear();
+					if (base_ptr) {
+						trail->set_transform(base.transform);
+						trail->set_transparency(base.transparency);
+						const_cast<EventBase *>(base_ptr)->placed = base.transform;
+					}
+					event.trail_end = -1.0;
+					break;
+				}
+				bool arrived = false;
+				if (event.trail_moves && event.trail_to_target && local >= 0.0) {
+					(void)_get_trail_offset(event, local, arrived);
+				}
+				const bool emit = inside && event.fade_from < 0.0 && !arrived;
+				if (emit || (event.trail_moves && arrived && event.trail_end < 0.0)) {
+					_place_trail(event, local); // The tracer's last step lands on the target.
+				}
+				if (trail->is_emitting() != emit) {
+					trail->set_emitting(emit); // On: starts a new, empty trail.
+				}
+				if (!emit && local >= 0.0 && event.trail_end < 0.0 && !event.cancelled) {
+					event.trail_end = event.fade_from >= 0.0 ? event.fade_from : elapsed;
+				}
+				if (trail->get_limit_mode() == Trail3D::LIMIT_MODE_MAX_LENGTH) {
+					// Nothing shrinks a length-limited trail: fade it instead.
+					const real_t fade = event.trail_end < 0.0 ? real_t(0.0) : real_t(CLAMP((elapsed - event.trail_end) / MAX(0.001, event.tail), 0.0, 1.0));
+					const real_t transparency = Math::lerp(base.transparency, real_t(1.0), fade);
+					if (!Math::is_equal_approx(trail->get_transparency(), transparency)) {
+						trail->set_transparency(transparency);
+					}
+				}
+			} break;
 			case EVENT_SPAWN: {
 				if (fire) {
 					event.started = true;
@@ -2293,6 +2633,16 @@ void ParticleEffect3D::_restore_editor_preview() {
 			beam->set_intensity(1.0); // As authored: visible in the Level editor.
 		}
 	}
+	for (const KeyValue<ObjectID, EventBase> &base : event_bases) {
+		if (Trail3D *trail = Object::cast_to<Trail3D>(ObjectDB::get_instance(base.key))) {
+			trail->set_external_update(false);
+			trail->set_transform(base.value.transform);
+			trail->set_transparency(base.value.transparency);
+			trail->set_emitting(base.value.emitting);
+			trail->clear();
+		}
+	}
+	_free_trail_copies();
 	for (const EventState &event : events) {
 		if (EffectSpawner3D *spawner = Object::cast_to<EffectSpawner3D>(ObjectDB::get_instance(event.id))) {
 			spawner->clear_editor_spawned();
@@ -2648,6 +2998,7 @@ ParticleEffect3D *ParticleEffect3D::spawn_attached(const Ref<PackedScene> &p_sce
 	effect->play_parameters.clear();
 	effect->emission_direction = Vector3();
 	effect->inherited_velocity = Vector3();
+	effect->has_target = false;
 	if (effect->is_inside_tree()) {
 		effect->set_global_transform(global);
 	} else {
@@ -2682,6 +3033,7 @@ ParticleEffect3D *ParticleEffect3D::spawn(const Ref<PackedScene> &p_scene, Node 
 	effect->play_parameters.clear();
 	effect->emission_direction = Vector3();
 	effect->inherited_velocity = Vector3();
+	effect->has_target = false;
 	if (effect->is_inside_tree()) {
 		effect->set_global_transform(p_transform);
 	} else {

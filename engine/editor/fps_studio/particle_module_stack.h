@@ -27,6 +27,8 @@ class TextureRect;
 // a card with a curated subset of the emitter's native Godot properties
 // (GPUParticles3D + ParticleProcessMaterial, or CPUParticles3D) edited with the
 // standard inspector property editors and Undo/Redo.
+class ShaderMaterial;
+
 class FPSParticleModuleStack : public VBoxContainer {
 	GDCLASS(FPSParticleModuleStack, VBoxContainer);
 
@@ -114,6 +116,7 @@ private:
 	void _add_object_row(int p_module, Object *p_object, const StringName &p_property, const String &p_label, Target p_target, bool p_custom, const StringName &p_condition = StringName(), const Vector<int> &p_condition_values = Vector<int>());
 	void _update_facing_notes();
 	void _on_create_distortion_material();
+	void _on_create_trail_material();
 	void _build();
 	void _clear();
 	void _update_visibility();
@@ -150,6 +153,8 @@ public:
 	static Ref<Mesh> get_draw_mesh(Node *p_emitter);
 	// Releases the shared distortion shader (editor shutdown).
 	static void finish();
+	// A textured material for a Trail3D (soft edges, HDR, scroll, noise breakup).
+	static Ref<ShaderMaterial> create_trail_material(bool p_additive);
 
 	void edit(Node *p_emitter);
 	Node *get_edited_emitter() const;

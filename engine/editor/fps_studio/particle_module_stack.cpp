@@ -23,6 +23,7 @@
 #include "scene/3d/light_3d.h"
 #include "scene/3d/particle_effect_3d.h"
 #include "scene/resources/curve.h"
+#include "scene/3d/trail_3d.h"
 #include "scene/gui/button.h"
 #include "scene/gui/foldable_container.h"
 #include "scene/gui/label.h"
@@ -487,6 +488,10 @@ void FPSParticleModuleStack::_build_event() {
 			title = TTR("Screen Flash");
 			subtitle = TTR("Flashes the whole view with a color, weaker with the distance from the camera.");
 			break;
+		case ParticleEffect3D::EVENT_TRAIL:
+			title = TTR("Trail");
+			subtitle = TTR("A ribbon left behind a moving point. It emits over its window; with a Velocity, Gravity or Orbit its head flies by itself (spark streaks, debris smoke, swirls), with none it follows what moves the effect (a rocket, a thrown grenade).");
+			break;
 		case ParticleEffect3D::EVENT_SPAWN:
 			title = TTR("Spawn Effect");
 			subtitle = TTR("Plays another effect or creates a scene (gibs, burning debris, a second explosion) at this track's position when it fires.");
@@ -618,6 +623,56 @@ void FPSParticleModuleStack::_build_event() {
 			note->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 			note->set_modulate(Color(1, 1, 1, 0.7));
 			module_contents[MODULE_EVENT]->add_child(note);
+		} break;
+		case ParticleEffect3D::EVENT_TRAIL: {
+			VBoxContainer *content = module_contents[MODULE_EVENT];
+			auto section = [content](const String &p_text) {
+				Label *label = memnew(Label);
+				label->set_text(p_text);
+				label->set_theme_type_variation("HeaderSmall");
+				content->add_child(label);
+			};
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_DURATION, TTR("Emit For (0 = until stopped)"), Variant::FLOAT, PROPERTY_HINT_RANGE, "0,30,0.01,or_greater,suffix:s");
+			section(TTR("Shape"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "width", "width", TTR("Width"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "width_curve", "width_curve", TTR("Width along Trail (Head to Tail)"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "mesh_alignment", "mesh_alignment", TTR("Facing (Billboard = to the camera)"));
+			section(TTR("Look"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "color", "color", TTR("Color"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "color_gradient", "color_gradient", TTR("Color along Trail (Head to Tail)"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "material_mode", "material_mode", TTR("Material"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "material", "material", TTR("Custom Material"));
+			{
+				Button *create = memnew(Button);
+				create->set_text(TTR("Create Textured Trail Material"));
+				create->set_tooltip_text(TTR("A material with a texture along the trail, soft edges, HDR brightness, scrolling, a noise texture that breaks the ribbon up (smoke) and soft contact with walls. Additive when the trail is additive now."));
+				create->connect(SceneStringName(pressed), callable_mp(this, &FPSParticleModuleStack::_on_create_trail_material));
+				content->add_child(create);
+			}
+			section(TTR("Length"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "limit_mode", "limit_mode", TTR("Limit By"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "lifetime", "lifetime", TTR("Lifetime (Time Limit)"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "max_length", "max_length", TTR("Max Length (Length Limit)"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "min_section_length", "min_section_length", TTR("Segment Length"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "tiling_mode", "tiling_mode", TTR("Texture Mapping"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "tiling_multiplier", "tiling_multiplier", TTR("Texture Repeats"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "pin_uv", "pin_uv", TTR("Texture Stays in Place"));
+			section(TTR("Flight"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "position", "position", TTR("Start Position"));
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_VELOCITY, TTR("Velocity"), Variant::VECTOR3, PROPERTY_HINT_NONE, "suffix:m/s");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_SPREAD, TTR("Spread"), Variant::FLOAT, PROPERTY_HINT_RANGE, "0,180,0.1,degrees");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_SPEED_RANDOM, TTR("Speed Random"), Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.01");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_GRAVITY, TTR("Gravity"), Variant::VECTOR3, PROPERTY_HINT_NONE, U"suffix:m/s²");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_DRAG, TTR("Drag"), Variant::FLOAT, PROPERTY_HINT_RANGE, "0,20,0.01,or_greater");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_ORBIT, TTR("Orbit around Y"), Variant::FLOAT, PROPERTY_HINT_RANGE, "-1440,1440,1,or_less,or_greater,suffix:°/s");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_COUNT, TTR("Count (Copies)"), Variant::INT, PROPERTY_HINT_RANGE, "1,32,1");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_SEED, TTR("Seed (0 = Random)"), Variant::INT, PROPERTY_HINT_RANGE, "0,99999,1");
+			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_TRAIL_TO_TARGET, TTR("Fly to Target"), Variant::BOOL, PROPERTY_HINT_NONE, "");
+			Label *note = memnew(Label);
+			note->set_text(TTR("Velocity, Gravity and the start are in the effect's space (+Y up). Orbit circles the head around the effect's Y axis: offset the Start Position for a swing or a swirl. Fly to Target heads straight at ParticleEffect3D.set_target_position() at the Velocity's speed and stops there (bullet tracers); without a target it flies along the Velocity. View > Event Ranges & Trail Paths shows the flight."));
+			note->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+			note->set_modulate(Color(1, 1, 1, 0.7));
+			content->add_child(note);
 		} break;
 		case ParticleEffect3D::EVENT_DECAL:
 			_add_meta_row(MODULE_EVENT, ParticleEffect3D::META_DURATION, TTR("Duration (0 = stays)"), Variant::FLOAT, PROPERTY_HINT_RANGE, "0,120,0.1,or_greater,suffix:s");
@@ -1233,8 +1288,98 @@ void FPSParticleModuleStack::_on_create_material_pressed() {
 // Heat haze and blast waves: a billboard that bends the picture behind it.
 static Ref<Shader> distortion_shader;
 
+static Ref<Shader> trail_shaders[2]; // Mix, additive.
+
 void FPSParticleModuleStack::finish() {
 	distortion_shader.unref();
+	trail_shaders[0].unref();
+	trail_shaders[1].unref();
+}
+
+// Trail3D draws a strip with UV.x along the trail (tiling) and UV.y across
+// it, COLOR from its color and gradient, and the camera-facing offset of a
+// billboard trail in CUSTOM0 (tangent, half width), which the shader applies.
+static Ref<Shader> get_trail_shader(bool p_additive) {
+	Ref<Shader> &shader = trail_shaders[p_additive ? 1 : 0];
+	if (shader.is_null()) {
+		shader.instantiate();
+		String code = R"(shader_type spatial;
+render_mode BLEND_MODE, depth_draw_never, unshaded, cull_disabled;
+
+uniform sampler2D trail_texture : source_color, hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float energy : hint_range(0.0, 16.0, 0.01) = 1.0;
+uniform vec2 uv_scroll = vec2(0.0);
+uniform float edge_softness : hint_range(0.0, 1.0, 0.01) = 0.5;
+uniform sampler2D breakup_texture : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform float breakup_strength : hint_range(0.0, 1.0, 0.01) = 0.0;
+uniform vec2 breakup_scale = vec2(0.5, 1.0);
+uniform vec2 breakup_scroll = vec2(-0.3, 0.0);
+uniform float proximity_fade : hint_range(0.0, 4.0, 0.01) = 0.0;
+uniform sampler2D depth_texture : hint_depth_texture, repeat_disable, filter_nearest;
+
+void vertex() {
+	if (dot(CUSTOM0.xyz, CUSTOM0.xyz) > 0.0) {
+		vec3 p = (inverse(MODELVIEW_MATRIX) * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+		p = VERTEX - p;
+		vec3 t = CUSTOM0.xyz;
+		vec3 binormal = normalize(cross(p, t));
+		vec3 normal = normalize(cross(t, binormal));
+		vec3 tangent = normalize(cross(binormal, normal));
+		VERTEX += CUSTOM0.w * binormal;
+		NORMAL = normal;
+		TANGENT = tangent;
+		BINORMAL = binormal;
+	}
+}
+
+void fragment() {
+	vec4 color = COLOR * tint * texture(trail_texture, UV + uv_scroll * TIME);
+	// 1 along the middle, 0 at both edges.
+	float edge = edge_softness > 0.0 ? smoothstep(0.0, edge_softness, 1.0 - abs(UV.y * 2.0 - 1.0)) : 1.0;
+	float breakup = texture(breakup_texture, UV * breakup_scale + breakup_scroll * TIME).r;
+	float alpha = color.a * edge * mix(1.0, smoothstep(0.0, 1.0, breakup * 2.0 - (1.0 - color.a)), breakup_strength);
+	if (proximity_fade > 0.0) {
+		float depth = textureLod(depth_texture, SCREEN_UV, 0.0).r;
+		vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+		view.xyz /= view.w;
+		alpha *= clamp(1.0 - smoothstep(view.z + proximity_fade, view.z, VERTEX.z), 0.0, 1.0);
+	}
+	ALBEDO = color.rgb * energy;
+	ALPHA = clamp(alpha, 0.0, 1.0);
+}
+)";
+		shader->set_code(code.replace("BLEND_MODE", p_additive ? "blend_add" : "blend_mix"));
+	}
+	return shader;
+}
+
+Ref<ShaderMaterial> FPSParticleModuleStack::create_trail_material(bool p_additive) {
+	Ref<ShaderMaterial> material;
+	material.instantiate();
+	material->set_shader(get_trail_shader(p_additive));
+	return material;
+}
+
+void FPSParticleModuleStack::_on_create_trail_material() {
+	Trail3D *trail = Object::cast_to<Trail3D>(get_edited_emitter());
+	if (!trail) {
+		return;
+	}
+	const bool additive = trail->get_material_mode() == LineBase3D::MATERIAL_MODE_ADD || (trail->get_material().is_valid() && trail->get_material()->get_shader() == get_trail_shader(true));
+	Ref<ShaderMaterial> material = create_trail_material(additive);
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+	undo_redo->create_action_for_history(TTR("Create Trail Material"), EditorUndoRedoManager::GLOBAL_HISTORY, UndoRedo::MERGE_DISABLE);
+	undo_redo->force_fixed_history();
+	// Trail3D takes a material only in Custom mode: mode first, then the
+	// material; undo puts the material back while still Custom.
+	undo_redo->add_do_property(trail, "material_mode", LineBase3D::MATERIAL_MODE_CUSTOM);
+	undo_redo->add_do_property(trail, "material", material);
+	undo_redo->add_undo_property(trail, "material", trail->get_material());
+	undo_redo->add_undo_property(trail, "material_mode", trail->get_material_mode());
+	undo_redo->add_do_method(this, "_history_changed", StringName("material"));
+	undo_redo->add_undo_method(this, "_history_changed", StringName("material"));
+	undo_redo->commit_action();
 }
 
 static Ref<Shader> get_distortion_shader() {

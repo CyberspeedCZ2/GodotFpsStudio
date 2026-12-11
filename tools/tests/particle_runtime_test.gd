@@ -229,8 +229,87 @@ func _run() -> void:
 		await process_frame
 	check(setup.is_finished(), "level setup finishes")
 
+	await _trail_checks(world)
+
 	world.queue_free()
 	await frames(3)
 	ParticleEffect3D.clear_pool()
 	print("RT %s %d/%d" % ["OK" if failed.is_empty() else "FAILED", passed, passed + failed.size()])
 	quit(0 if failed.is_empty() else 1)
+
+
+# --- Trail3D tracks ------------------------------------------------------------
+func _trail_effect(world: Node, meta: Dictionary, duration := 0.5) -> ParticleEffect3D:
+	var fx := ParticleEffect3D.new()
+	fx.autoplay = false
+	var t := Trail3D.new()
+	t.name = "Trail"
+	t.lifetime = 0.3
+	for k in meta:
+		t.set_meta(k, meta[k])
+	if duration > 0.0:
+		t.set_meta("particle_effect_duration", duration)
+	fx.add_child(t)
+	world.add_child(fx)
+	return fx
+
+
+func _trail_checks(world: Node) -> void:
+	var fx := _trail_effect(world, {"particle_effect_trail_velocity": Vector3(0, 5, 0)})
+	var trail: Trail3D = fx.get_node("Trail")
+	check(is_equal_approx(fx.get_total_duration(), 0.8), "trail total = window + lifetime (%s)" % fx.get_total_duration())
+	fx.play()
+	await create_timer(0.15).timeout
+	check(trail.position.y > 0.3 and trail.is_emitting(), "trail head flies and emits (%s)" % trail.position.y)
+	check(trail.get_current_length() > 0.3, "trail has length (%s)" % trail.get_current_length())
+	fx.paused = true
+	var held := [trail.position, trail.get_current_length()]
+	await frames(5)
+	check(trail.position == held[0] and is_equal_approx(trail.get_current_length(), held[1]), "paused effect holds its trail")
+	fx.paused = false
+	fx.seek(0.4)
+	check(absf(trail.position.y - 2.0) < 0.05 and trail.get_current_length() > 0.3, "seek redraws the trail at 0.4 s")
+	var done := [false]
+	fx.finished.connect(func(): done[0] = true)
+	await create_timer(1.2).timeout
+	check(done[0] and trail.position == Vector3.ZERO and trail.get_current_length() < 0.001, "trail ends empty where it was authored")
+	fx.queue_free()
+
+	fx = _trail_effect(world, {"particle_effect_trail_velocity": Vector3(0, 5, 0), "particle_effect_trail_spread": 60.0, "particle_effect_trail_count": 4})
+	fx.play()
+	await create_timer(0.15).timeout
+	var trails := fx.get_children(true).filter(func(n): return n is Trail3D)
+	check(trails.size() == 4 and fx.get_child_count() == 1, "trail count makes internal copies (%d)" % trails.size())
+	check(trails.any(func(c): return absf(c.position.x) + absf(c.position.z) > 0.01), "trail copies spread")
+	var spots := {}
+	for c in trails:
+		spots[str(c.position.snapped(Vector3.ONE * 0.001))] = true
+	check(spots.size() == trails.size(), "each trail copy flies its own way (%d distinct)" % spots.size())
+	fx.queue_free()
+
+	fx = _trail_effect(world, {"particle_effect_trail_velocity": Vector3(0, 0, -50), "particle_effect_trail_to_target": true}, 0.0)
+	trail = fx.get_node("Trail")
+	fx.play()
+	fx.set_target_position(Vector3(10, 0, 0))
+	done[0] = false
+	fx.finished.connect(func(): done[0] = true)
+	await create_timer(0.3).timeout
+	check(not trail.is_emitting(), "tracer trail stops at its target")
+	await create_timer(0.5).timeout
+	check(done[0], "tracer ends after arrival + lifetime")
+	fx.queue_free()
+
+	fx = _trail_effect(world, {"particle_effect_trail_orbit": 360.0}, 0.0)
+	trail = fx.get_node("Trail")
+	trail.position = Vector3(1, 0, 0)
+	fx.play()
+	await create_timer(0.15).timeout
+	check(trail.is_emitting() and absf(trail.position.length() - 1.0) < 0.01 and trail.position.distance_to(Vector3(1, 0, 0)) > 0.1, "orbiting trail keeps its radius")
+	fx.stop()
+	await frames(2)
+	check(not trail.is_emitting(), "stop() ends a continuous trail")
+	done[0] = false
+	fx.finished.connect(func(): done[0] = true)
+	await create_timer(0.6).timeout
+	check(done[0] and trail.position.is_equal_approx(Vector3(1, 0, 0)), "stopped trail finishes and returns")
+	fx.queue_free()

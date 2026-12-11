@@ -173,7 +173,7 @@ void Trail3D::_notification(int p_what) {
 
 		} break;
 		case NOTIFICATION_TRANSFORM_CHANGED: {
-			if (limit_mode == LIMIT_MODE_MAX_LENGTH) {
+			if (limit_mode == LIMIT_MODE_MAX_LENGTH && !external_update) {
 				_process_trail();
 			}
 			_transform_changed = true;
@@ -664,13 +664,32 @@ void Trail3D::_do_rebuild() {
 	set_custom_aabb(AABB(min_bounds, (max_bounds - min_bounds)));
 }
 
-void Trail3D::_process_trail() {
-	if (!can_process() || !is_ready()) {
+void Trail3D::set_external_update(bool p_enable) {
+	external_update = p_enable;
+}
+
+bool Trail3D::is_external_update() const {
+	return external_update;
+}
+
+void Trail3D::advance(real_t p_delta, bool p_interpolated) {
+	// No time, no motion: a paused effect keeps its trail as it is.
+	if (p_delta <= 0.0 || !is_inside_tree() || !is_ready()) {
 		return;
 	}
+	_step_trail(p_delta, p_interpolated);
+}
 
+void Trail3D::_process_trail() {
+	if (external_update || !can_process() || !is_ready()) {
+		return;
+	}
+	_step_trail(get_process_delta_time(), true);
+}
+
+void Trail3D::_step_trail(real_t p_delta, bool p_interpolated) {
 	Transform3D tf;
-	if (is_visible_in_tree()) {
+	if (p_interpolated && is_visible_in_tree()) {
 		// TODO
 		// Think about culling rebuild calls for trails when they're offscreen
 		// And instead calculate a rough AABB during process trail, otherwise trail might get wrongly not updated.
@@ -694,7 +713,7 @@ void Trail3D::_process_trail() {
 	// scale, but this should be first proven with a usecase. Most of "wobbly edges" can be achieved via shader.
 	Vector3 up = tf.basis.get_column(1).normalized();
 	Vector3 fw = tf.basis.get_column(2).normalized();
-	real_t delta = get_process_delta_time();
+	real_t delta = p_delta;
 	_time += delta;
 	real_t head_velocity = (get_global_position() - _previous_position).length() / MAX(delta, CMP_EPSILON);
 
