@@ -4,7 +4,7 @@ Trvalá pravidla projektu jsou v [AGENTS.md](AGENTS.md) (build jen `./tools/buil
 
 - **Build (2026-11-17):** `tools/build_macos.sh` staví optimalizovaný editor `engine/bin/godot.macos.editor.arm64` (bez `dev_build`); `DEV_BUILD=1 ./tools/build_macos.sh` postaví ladicí `godot.macos.editor.dev.arm64` (`-O0`). Ve vývojovém buildu běžela i hra spuštěná z editoru několikrát pomaleji (škola s 15 NPC: fyzika 10 ms na krok, v boji 8–20 FPS; optimalizovaně 2 ms a 150–170 FPS).
 
-Stav k 2026-11-23, větev `main` (vše pushnuto). Do 2026-11-17 se pracovalo ve větvi `codex/black-default-fps-level` (od 3. 11., pojmenovaná Codexem); `main` na ni byl posunut (fast-forward), dál se pracuje v `main`. Uživatelská dokumentace Particle je v `docs/particle_editor.md`, třídy v `engine/doc/classes/` (ParticleEffect3D, ParticleImpactTable, ParticleLevelSetup, CameraShake3D, RadialDamage3D).
+Stav k 2026-11-23, větev `main` (vše pushnuto). Aktuální práce: větev `godot-4.8-stable` (viz konec souboru). Do 2026-11-17 se pracovalo ve větvi `codex/black-default-fps-level` (od 3. 11., pojmenovaná Codexem); `main` na ni byl posunut (fast-forward), dál se pracuje v `main`. Uživatelská dokumentace Particle je v `docs/particle_editor.md`, třídy v `engine/doc/classes/` (ParticleEffect3D, ParticleImpactTable, ParticleLevelSetup, CameraShake3D, RadialDamage3D).
 
 ## Model View (2026-11-17)
 - Revize ve třech částech, opravy v `56caa4cd` a `79e7a9a6`, rozdělení souboru v `0fa6fe27`: `scene_import_settings.cpp` drží dialog Godotu a kostru plochy, části FPS Studia jsou v `scene_import_settings_{hitboxes,lod,environment,materials}.cpp`, sdílené v `scene_import_settings_internal.h`. Nové věci Model View dávat do nich.
@@ -172,3 +172,10 @@ Uživatel chtěl engine aktualizovat ze 4.7.2 na 4.8 beta. Sloučeno třícestn�
   - Pád při ukončení: `VisualShaderEditor::save_editor_layout` bez shaderu; shadery presetů a distorze ve statických proměnných (uvolňuje `FPSParticlePresets::finish()` a `FPSParticleModuleStack::finish()` v PREDELETE pluginu).
   - `WorkerThreadPool` (bylo i ve 4.7.2): ukončení čekalo donekonečna, když při něm ve frontě zbyla úloha s nízkou prioritou (pečení kolize levelu); vlákna se teď po vyprázdnění fronty probudí (`_handle_runlevel`).
 - **Ukončení hry (2026-11-26, obojí bylo i ve 4.7.2)**: „Capture not registered: 'beehave'“ (skript neodhlásil `register_message_capture`; `core_bind.cpp` teď při úklidu kontroluje `has_capture`) a občasný únik hrajícího zvuku (`wind_ambient.wav`): přehrávání zastavená při rušení stromu scény mazal jen mixovací thread, který už neběžel; `AudioServer::finish()` je teď smaže sám. Ověřeno 20 běhy hry bez okna bez úniku.
+
+## Přechod na Godot 4.8 stable (2026-12-11, větev `godot-4.8-stable`)
+Uživatel chtěl z bety 5 na vydanou 4.8. Větev vychází z `godot-4.8-beta5`; rozdíl upstreamu `a661dfdbc` → tag `4.8-stable` (`6b1d9928d`, 303 souborů, hlavně překlady) aplikován přes `git diff --binary … | git apply -3 --directory=engine`, bez konfliktů.
+- Jediná úprava forku: upstream zrušil veřejný `GameView::toolbar_margin`, na kterém stojí přesun lišty hry do lišty Levelu (`_set_toolbar_in_3d_context`); je zpět jako soukromý člen a konstruktor ho nastavuje (lokální proměnná by ho zakryla).
+- `build_macos.sh`: výchozí `GODOT_VERSION_STATUS=stable` (`--version` dá `4.8.stable.custom_build`).
+- Ověřeno headless: build bez nových varování, `RT OK 68/68`, `ED OK 55/55`, hra 600 snímků bez chyb a úniků. **V GUI neověřeno**, do `main` zatím nesloučeno (stejně jako beta).
+- Rozpracovaný `fps_level.tscn` v herní větvi `add/auto-model` (neuložená práce uživatele) při otevření v editoru hlásí `array_len == 0` v `add_surface_from_arrays`: model `models/auto/auto.glb` má prázdný povrch meshe. S verzí scény z `main` je log čistý; s enginem nesouvisí (možná souvisí s nereprodukovaným hlášením o UniBuilder GLB s prázdným bufferem v `AGENTS.md`).

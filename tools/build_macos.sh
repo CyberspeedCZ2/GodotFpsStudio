@@ -46,8 +46,7 @@ if [[ -z "${VULKAN_SDK:-}" || ! -d "${VULKAN_SDK:-/nonexistent}" ]]; then
 fi
 
 cd "$ENGINE"
-# Upstream snapshot the fork is based on (version.py only says "beta").
-export GODOT_VERSION_STATUS="${GODOT_VERSION_STATUS:-beta5}"
+export GODOT_VERSION_STATUS="${GODOT_VERSION_STATUS:-stable}"
 export CLANG_MODULE_CACHE_PATH="$ENGINE/bin/clang-module-cache"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
 printf 'Building Godot %s editor for macOS arm64...\n' "$TAG"
