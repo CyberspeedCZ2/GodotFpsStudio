@@ -62,6 +62,11 @@ Vector<Vector3> ConcavePolygonShape3D::get_debug_mesh_lines() const {
 }
 
 Ref<ArrayMesh> ConcavePolygonShape3D::get_debug_arraymesh_faces(const Color &p_modulate) const {
+	if (faces.is_empty()) {
+		// An empty shape (e.g. one just added in the editor) has nothing to fill.
+		return memnew(ArrayMesh);
+	}
+
 	Vector<Color> colors;
 
 	for (int i = 0; i < faces.size(); i++) {
