@@ -91,6 +91,9 @@
 		<member name="effects" type="Dictionary" setter="set_effects" getter="get_effects" default="{}">
 			Surface name to [PackedScene] of a [ParticleEffect3D].
 		</member>
+		<member name="inherit_body_velocity" type="bool" setter="set_inherit_body_velocity" getter="is_inheriting_body_velocity" default="true">
+			If [code]true[/code], a hit on a moving [RigidBody3D] gives the effect the velocity of the point that was hit ([method RigidBody3D.get_velocity_at_position], spin included) through [method ParticleEffect3D.set_inherited_velocity], so the debris flies on with the prop. Sleeping and frozen bodies give nothing.
+		</member>
 		<member name="random_roll" type="bool" setter="set_random_roll" getter="is_random_roll" default="true">
 			If [code]true[/code], every impact is rotated randomly around the normal, so repeated bullet holes and debris do not look identical.
 		</member>

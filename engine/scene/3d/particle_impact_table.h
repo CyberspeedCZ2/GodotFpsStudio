@@ -25,6 +25,7 @@ class ParticleImpactTable : public Resource {
 	Dictionary scales; // StringName surface -> float (optional).
 	Dictionary variants; // StringName surface -> Array of PackedScene: more looks for the surface, picked at random with its effect.
 	real_t reflect_amount = 0.5;
+	bool inherit_body_velocity = true;
 	Ref<PackedScene> default_effect;
 	bool random_roll = true;
 	real_t surface_offset = 0.01;
@@ -53,6 +54,8 @@ public:
 	// shot when spawn() gets its direction (0 = straight out, 1 = mirror).
 	void set_reflect_amount(real_t p_amount);
 	real_t get_reflect_amount() const;
+	void set_inherit_body_velocity(bool p_enable);
+	bool is_inheriting_body_velocity() const;
 	void set_default_effect(const Ref<PackedScene> &p_effect);
 	Ref<PackedScene> get_default_effect() const;
 	void set_random_roll(bool p_enable);

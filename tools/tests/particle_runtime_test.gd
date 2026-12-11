@@ -145,6 +145,22 @@ func _run() -> void:
 		check(not hit.is_empty(), "ray hits the floor")
 		if not hit.is_empty():
 			check(table.spawn_from_hit(world, hit) != null, "spawn_from_hit")
+		check(hit_effect != null and hit_effect.get_inherited_velocity() == Vector3.ZERO, "a static surface gives no inherited velocity")
+		# A hit on a moving prop: the debris goes along with the spot that was hit.
+		var prop := RigidBody3D.new()
+		var prop_shape := CollisionShape3D.new()
+		prop_shape.shape = BoxShape3D.new()
+		prop.add_child(prop_shape)
+		prop.gravity_scale = 0.0
+		world.add_child(prop)
+		prop.global_position = Vector3(0, 40, 0)
+		prop.linear_velocity = Vector3(3, 0, 0)
+		prop.angular_velocity = Vector3(0, 2, 0)
+		await physics(2)
+		var spot := prop.global_position + Vector3(0, 0, 0.5)
+		var prop_fx := table.spawn(world, spot, Vector3(0, 0, 1), prop)
+		check(prop_fx != null and prop_fx.get_inherited_velocity().distance_to(prop.get_velocity_at_position(spot)) < 0.01, "impact on a moving RigidBody3D inherits the hit point's velocity (%s)" % (str(prop_fx.get_inherited_velocity()) if prop_fx else "-"))
+		prop.queue_free()
 
 	# --- radial damage -------------------------------------------------------
 	var target := StaticBody3D.new()

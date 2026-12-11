@@ -276,7 +276,7 @@ Uzel, který se vloží do levelu. Při startu hry (ne v editoru) napeče kolizi
 
 - **Směr střely:** `impacts.spawn(parent, position, normal, collider, Color.WHITE, 1.0, shot_direction)` (a stejně `spawn_from_hit(..., shot_direction)`) nakloní emitory efektu od normály k odrazu střely podle **`reflect_amount`** tabulky (0 = kolmo ze zdi, 1 = zrcadlově, výchozí 0,5). Efekt sám a jeho decal zůstávají na normále, úlomky nikdy neletí plošeji než asi 25° nad povrchem. Totéž dělá `effect.set_emission_direction(směr)` u jakéhokoli efektu.
 - **Varianty:** slovník **`variants`** tabulky (povrch → pole scén) přidá povrchu další podoby; vybírá se náhodně mezi efektem z `effects` a variantami. Předehřátí přes `ParticleLevelSetup` počítá i s nimi.
-- **Rychlost zdroje:** `effect.set_inherited_velocity(rychlost)` po `spawn()` předá efektu rychlost toho, z čeho vznikl (letící předmět, běžící postava). GPU emitory s **Inherit Velocity** nad nulou (karta Initial Velocity) přidají svůj díl částicím.
+- **Rychlost zdroje:** `effect.set_inherited_velocity(rychlost)` po `spawn()` předá efektu rychlost toho, z čeho vznikl (letící předmět, běžící postava). GPU emitory s **Inherit Velocity** nad nulou (karta Initial Velocity) přidají svůj díl částicím. Tabulka zásahů to dělá sama: zásah do pohybujícího se `RigidBody3D` předá efektu rychlost zasaženého bodu včetně rotace (`get_velocity_at_position`, Godot 4.8), takže úlomky letí s předmětem. Vypíná to **`inherit_body_velocity`** tabulky; spící a zmrazená tělesa nedávají nic.
 
 ### Parametry efektu
 

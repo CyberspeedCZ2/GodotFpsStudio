@@ -10,6 +10,7 @@
 #include "core/object/class_db.h"
 #include "core/variant/typed_array.h"
 #include "scene/3d/particle_effect_3d.h"
+#include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/main/node.h"
 #include "scene/resources/packed_scene.h"
 #include "scene/resources/physics_material.h"
@@ -150,6 +151,14 @@ real_t ParticleImpactTable::get_reflect_amount() const {
 	return reflect_amount;
 }
 
+void ParticleImpactTable::set_inherit_body_velocity(bool p_enable) {
+	inherit_body_velocity = p_enable;
+}
+
+bool ParticleImpactTable::is_inheriting_body_velocity() const {
+	return inherit_body_velocity;
+}
+
 StringName ParticleImpactTable::get_surface(Object *p_collider) const {
 	Node *node = Object::cast_to<Node>(p_collider);
 	if (!node) {
@@ -221,6 +230,15 @@ ParticleEffect3D *ParticleImpactTable::spawn(Node *p_parent, const Vector3 &p_po
 			effect->set_emission_direction(lean);
 		}
 	}
+	// Debris of a hit on a moving prop (a swinging plank, a rolling barrel)
+	// goes along with the spot that was hit, spin included (Godot 4.8).
+	if (effect && inherit_body_velocity) {
+		if (const RigidBody3D *body = Object::cast_to<RigidBody3D>(p_collider)) {
+			if (!body->is_sleeping() && !body->is_freeze_enabled()) {
+				effect->set_inherited_velocity(body->get_velocity_at_position(p_position));
+			}
+		}
+	}
 	return effect;
 }
 
@@ -276,6 +294,8 @@ void ParticleImpactTable::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_variants"), &ParticleImpactTable::get_variants);
 	ClassDB::bind_method(D_METHOD("set_reflect_amount", "amount"), &ParticleImpactTable::set_reflect_amount);
 	ClassDB::bind_method(D_METHOD("get_reflect_amount"), &ParticleImpactTable::get_reflect_amount);
+	ClassDB::bind_method(D_METHOD("set_inherit_body_velocity", "enable"), &ParticleImpactTable::set_inherit_body_velocity);
+	ClassDB::bind_method(D_METHOD("is_inheriting_body_velocity"), &ParticleImpactTable::is_inheriting_body_velocity);
 	ClassDB::bind_method(D_METHOD("set_tints", "tints"), &ParticleImpactTable::set_tints);
 	ClassDB::bind_method(D_METHOD("get_tints"), &ParticleImpactTable::get_tints);
 	ClassDB::bind_method(D_METHOD("set_scales", "scales"), &ParticleImpactTable::set_scales);
@@ -291,5 +311,6 @@ void ParticleImpactTable::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "default_effect", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_default_effect", "get_default_effect");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "random_roll"), "set_random_roll", "is_random_roll");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflect_amount", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_reflect_amount", "get_reflect_amount");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "inherit_body_velocity"), "set_inherit_body_velocity", "is_inheriting_body_velocity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_offset", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:m"), "set_surface_offset", "get_surface_offset");
 }
