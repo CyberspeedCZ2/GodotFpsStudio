@@ -16,7 +16,7 @@ Rozložení vychází z UE5 Niagara a z particle editoru Source enginu (HL2):
 
 - **Horní lišta dokumentu:** název efektu (dvojklik přejmenuje), stav uložení, **New**, **Open...**, **Save** a **Add to Level**.
 - **Vlevo:** seznam stop (emitory i události) s tlačítky **Add**, **Duplicate** a **Remove**. Každá stopa má barevný proužek ve stejné barvě jako v časové ose a vpravo typ s ikonou (např. `GPU · 14` = GPU emitor se 14 částicemi, `Light`, `Shake`, `Sound`, `Decal`).
-- **Menu Library** v horní liště vytvoří efekt z **FPS presetu** nebo znovu otevře nedávný efekt. Vyhledávací panel **Effect Library** pod seznamem stop je ve výchozím stavu skrytý, aby zbylo místo; zapne se v Library → Show Library Panel nebo v Layout. Náhledové obrázky presetů se vykreslí na pozadí hned po otevření pracovní obrazovky Particle a uloží se do `.godot/editor/fps_particle_thumbnails/` (podle buildu editoru), takže při dalším spuštění jsou v menu hned. Snímek se fotí na začátku života částic, ne podle dlouhých událostí jako 12s decal. Když myš chvíli (výchozí 1 s) zůstane na položce v menu Library nebo v panelu Effect Library, vedle ní se otevře větší náhled (280 px) s názvem a popisem, který efekt přehrává dokola (tooltip s popisem se pak nezobrazuje); zavře se, jakmile myš položku opustí. Zpoždění se mění v Editor Settings → FPS Studio → Particles → Library Hover Preview Delay (0 = vypnuto).
+- **Menu Library** v horní liště vytvoří efekt z **FPS presetu** nebo znovu otevře nedávný efekt. Vyhledávací panel **Effect Library** pod seznamem stop je ve výchozím stavu skrytý, aby zbylo místo; zapne se v Library → Show Library Panel nebo v Layout. Náhledové obrázky presetů se vykreslí na pozadí hned po otevření pracovní obrazovky Particle a uloží se do `.godot/editor/fps_particle_thumbnails/` (podle buildu editoru), takže při dalším spuštění jsou v menu hned. Každý vestavěný efekt má zvolený čas snímku a úhel kamery. Krátké jevy jako záblesk hlavně nebo let nábojnice se v náhledu pod kurzorem přehrají zpomaleně. Rychlost efektu ve scéně zůstává stejná. Když myš chvíli (výchozí 1 s) zůstane na položce v menu Library nebo v panelu Effect Library, vedle ní se otevře větší náhled (280 px) s názvem a popisem, který efekt přehrává dokola (tooltip s popisem se pak nezobrazuje); zavře se, jakmile myš položku opustí. Zpoždění se mění v Editor Settings → FPS Studio → Particles → Library Hover Preview Delay (0 = vypnuto).
 
 **Content Browser:** náhledy a živé tooltipy pro všechno, co jde ukázat ve 3D:
 
@@ -186,6 +186,8 @@ Načasování se ukládá jako metadata emitoru (`particle_effect_delay`, `parti
 
 ## FPS presety
 
+**Library → Fire** používá pro stopu **Flames** jedinou částici. V generátoru je u typu **Fire** volba **Fire bed**. Když je zapnutá, jazyky ohně stoupají uvnitř textury a poslední snímek animace navazuje na první. Pro širší oheň uprav **Width** nebo velikost plochy v modulu Renderer. Výšku kouře a počet uhlíků upravíš zvlášť ve stopách **Smoke** a **Embers**. Uložené scény si ponechají své nastavení i textury.
+
 Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, seskupené do kategorií. „Kolize“ znamená zapnutý modul Collision (ve hře se částice odrážejí od stěn levelu), „zvuk“ prázdnou stopu Sound pro vlastní soubor.
 
 | Kategorie | Preset | Obsah |
@@ -202,7 +204,7 @@ Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, 
 | Impacts | Glass Shatter | střepy, které se točí a odrážejí od podlahy (kolize), záblesky, zvuk; tabule čelem k +Z |
 | Impacts | Water Splash | sloupec kapek, mlha a plochý kruh na hladině (+Y), zvuk |
 | Explosions & Fire | Explosion | záblesk, ohnivá koule (sheet 8×8), jiskry s kolizí, rázová vlna, kouř, decal spáleniny (20 s), světlo, otřes, zvuk, zranění |
-| Explosions & Fire | Fire | animované plameny (sheet 4×4), jiskry, kouř a mihotavé světlo |
+| Explosions & Fire | Fire | ukotvený plamen (8×8 snímků, 30 fps), žhavé uhlíky, jemný kouř a mihotavé světlo |
 | Explosions & Fire | Smoke Grenade | hustá kouřová clona na 8 s, která vyplní místnost a drží se od stěn (kolize), zvuk |
 | Explosions & Fire | Signal Flare | červené jádro, jiskry s kolizí, červený kouř, mihotavé světlo, zvuk |
 | Explosions & Fire | Water Explosion | výbuch prorážející hladinu (+Y, počátek na hladině): sloup bílé vody (svislé billboardy, které rostou odspodu a padají zpět), sprška kapek, mlha, pěna na hladině, vlna, otřes, slot na zvuk |

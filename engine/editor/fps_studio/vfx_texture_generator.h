@@ -118,6 +118,7 @@ struct Settings {
 	int type = TYPE_FIRE;
 	uint32_t seed = 7;
 	float time = 0.0f; // Seconds, drives noise evolution.
+	float loop_duration = 0.0f; // Seconds per repeating flame sheet, zero for a still.
 	float life = 0.0f; // 0..1 normalized position in a sprite sheet (life cycle).
 	int frame_index = -1; // Explicit atlas slot for variants. Stills use life.
 	float color_a[3] = { 1.0f, 0.3f, 0.05f };

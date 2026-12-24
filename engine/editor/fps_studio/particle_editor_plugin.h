@@ -528,6 +528,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	String hover_shown_key; // Item the preview shows.
 	Rect2 hover_anchor;
 	double hover_elapsed = 0.0;
+	int hover_warmup_frames = 0;
 	double hover_play_time = 0.0;
 	double hover_play_length = 1.0;
 	void _ensure_hover_preview();
@@ -538,6 +539,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	HashMap<String, uint64_t> thumbnail_mtimes;
 	ThumbnailJob thumbnail_current;
 	int thumbnail_frames = -1; // -1 = idle.
+	double thumbnail_shot_time = -1.0;
 	bool library_thumbnails_visible = false;
 	bool library_thumbnails_prepared = false;
 	void _ensure_thumbnail_viewport();

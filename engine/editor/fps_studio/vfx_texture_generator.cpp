@@ -363,6 +363,7 @@ struct TypeTable {
 			add_param(t, "core", "Core heat", 0.0f, 1.0f, 0.01f, 0.55f, "Size of the bright inner core.");
 			add_param(t, "smoke", "Smoke", 0.0f, 1.0f, 0.01f, 0.0f, "Dark soot above the flame tips.");
 			add_param(t, "curl", "Flame curl", 0.0f, 1.0f, 0.01f, 0.72f, "Bend and split rising flame tongues with the flow.");
+			add_param(t, "bed", "Fire bed", 0.0f, 1.0f, 1.0f, 0.0f, "Several turbulent flames rooted at one source. Use one stationary particle with a looping sheet.");
 			push(t);
 		}
 		{
@@ -841,7 +842,7 @@ void setup_frame(FrameContext &c, const Settings &s) {
 			float a = rng.range(-PI, PI) * (1.0f - bias * 0.7f);
 			const float dist = size * (0.9f + spread * rng.next() * 1.8f);
 			const float far = saturate((dist - size) / maxf(spread * size * 1.8f, 1e-3f));
-			const float radius = size * (0.03f + 0.17f * rng.next()) * (1.0f - 0.6f * far);
+			const float radius = size * (0.014f + 0.12f * rng.next()) * (1.0f - 0.6f * far);
 			c.disks[i][0] = std::cos(a) * dist;
 			c.disks[i][1] = std::sin(a) * dist;
 			c.disks[i][2] = radius;
@@ -1324,7 +1325,78 @@ void render_explosion(const FrameContext &c, float x, float y, float *r_px, Surf
 	march_medium(r_px, r_surface, x, y, explosion_bound(e) + e.rise, steps, c, [&](const V3 &p, bool cheap) { return sample_explosion(e, p, cheap); }, true, 1.0f, 0.3f, 22.0f, smoke_dark, smoke_lit);
 }
 
+// An anchored fire. Advect the noise up through a bank of fuel jets.
+// Each octave crosses an integer number of lattice cells per loop, so
+// even the fastest tongues continue through the last-to-first blend.
+void render_fire_bed(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface) {
+	const Settings &s = *c.s;
+	const FireShape f = make_fire_shape(c);
+	const float u = x / f.width;
+	const float h = (y - f.base_y) / (f.top_y - f.base_y);
+	if (h < -0.035f || h >= 1.26f || absf(u) >= 1.75f) {
+		write_flat(r_px, V3(), 0.0f, s);
+		return;
+	}
+	const float phase = s.loop_duration > 0.0f ? fractf(s.time / s.loop_duration) : 0.0f;
+	auto flow = [&](float px, float py, float pz, float rate, uint32_t key) {
+		const float drift = rate * f.rise * s.speed;
+		const int period = int(std::round(drift * s.loop_duration));
+		const float shift = s.loop_duration > 0.0f ? phase * period : s.time * drift;
+		return gnoise3(px + f.offset.x, py - shift + f.offset.y, pz + 0.37f * px + f.offset.z, s.seed + key, period);
+	};
+	const float k = f.scale * 0.26f;
+	const float sway = flow(1.3f * u, 1.9f * h, 0.0f, 1.2f, 67u);
+	const float roll = flow(k * 3.4f * u, k * 3.2f * h, sway, 2.5f, 27u);
+	const float twist = f.turbulence * (0.25f + h) * (0.57f * sway + f.curl * 0.35f * roll);
+	const float a = u - twist;
+	const float b = h + f.curl * (0.11f * roll + 0.065f * sway);
+	const float base = smoothstepf(-0.032f, 0.075f, h - 0.05f * u * u + 0.027f * roll);
+	const float tips = smoothstepf(1.24f, 0.85f, h);
+	const float edge = smoothstepf(1.74f, 1.15f, absf(u)) * smoothstepf(0.98f, 0.79f, absf(x));
+	const float envelope = base * tips * edge;
+	const float radius = 1.0f - 0.46f * h;
+	const float fuel = 1.0f - 0.64f * absf(a) / radius - 0.92f * h;
+	if (fuel < -0.44f || envelope <= 0.0f) {
+		write_flat(r_px, V3(), 0.0f, s);
+		return;
+	}
+	const float ripple = flow(k * 9.5f * a, k * 6.0f * b, roll, 4.3f, 144u);
+	const float filament = flow(k * 21.0f * a, k * 13.0f * b, ripple, 8.0f, 45u);
+	const float px = a + f.curl * (ripple * 0.09f + filament * 0.033f);
+	const float py = b + f.curl * ripple * 0.07f;
+	const float tearing = f.turbulence * (0.3f + 0.64f * h);
+	const float wisps = tearing * (0.52f * ripple + 0.25f * filament);
+	const int steps = s.quality ? 24 : 12;
+	const float dz = 2.0f / steps;
+	float transmittance = 1.0f;
+	float depth = 0.0f;
+	V3 radiance;
+	for (int i = 0; i < steps; i++) {
+		const float z = 1.0f - (i + 0.5f) * dz;
+		const float billow = flow(k * 3.8f * px, k * 2.4f * py, z * 1.55f, 1.9f, 12u);
+		const float sheet = flow(k * 7.4f * px + roll, k * 4.5f * py + billow, z * 2.3f, 3.4f, 73u);
+		const float jet = 0.5f + 0.5f * std::cos(12.4f * px + 2.2f * billow + z * 2.3f);
+		const float field = fuel - 0.55f * z * z - 0.21f + wisps + tearing * (0.74f * billow + 0.44f * sheet) + 0.27f * (jet - 0.5f);
+		const float gas = smoothstepf(-0.065f, 0.14f, field) * envelope;
+		const float flame_front = 1.0f - smoothstepf(0.0f, 0.28f, absf(sheet + 0.2f * jet));
+		const float heat = saturate((field + 0.24f * flame_front) * (0.69f + f.core * 0.75f));
+		const float soot = f.smoke * smoothstepf(0.34f, 0.94f, h) * (1.0f - heat);
+		const float step_alpha = 1.0f - std::exp(-gas * (0.82f + soot * 5.0f) * dz);
+		const V3 emission = heat_ramp(heat, c.color_a, c.color_b) * ((0.23f + 2.8f * heat * heat + flame_front * 1.1f) * f.intensity * gas * (1.0f - soot) * dz);
+		radiance += emission * transmittance;
+		depth += z * transmittance * step_alpha;
+		transmittance *= 1.0f - step_alpha;
+	}
+	r_surface.emission = radiance;
+	write_pixel(r_px, radiance, 1.0f - transmittance, s);
+	r_surface.height = depth + 0.19f * r_px[3];
+}
+
 void render_fire(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface) {
+	if (param(c, 9) > 0.5f) {
+		render_fire_bed(c, x, y, r_px, r_surface);
+		return;
+	}
 	const FireShape f = make_fire_shape(c);
 	const float half_w = f.width * 1.6f + 0.1f;
 	if (std::fabs(x) > half_w + 0.3f) {
@@ -1458,7 +1530,7 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 				const float falloff = std::exp(-h / maxf(reach * 0.35f, 0.005f));
 				e += heat_ramp(0.35f + falloff * 0.4f, ca, cb) * (falloff * corona * 1.4f);
 			}
-			write_pixel(r_px, e * intensity, coverage, s);
+			write_pixel(r_px, e * (intensity * smoothstepf(1.0f, 0.76f, r)), coverage, s);
 			return;
 		}
 		case TYPE_SPARK: {
@@ -1481,7 +1553,9 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 			const float hr = thick * 1.6f * head + 1e-4f;
 			e += mix3(cb, white, 0.6f) * (std::exp(-(hd * hd) / (hr * hr)) * 3.0f * head);
 			e += ca * (std::exp(-hd / (0.05f * head * glow + 0.002f)) * 0.8f * head);
-			write_pixel(r_px, e * intensity, 0.0f, s);
+			// Leave transparent padding even on wide, bright streaks.
+			const float fade = smoothstepf(0.98f, 0.62f, absf(y)) * smoothstepf(0.58f, 0.12f, absf(x));
+			write_pixel(r_px, e * (intensity * fade), 0.0f, s);
 			return;
 		}
 		case TYPE_LIGHTNING:
@@ -1505,7 +1579,7 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 				r_px[1] = saturate(r_px[1] / a);
 				r_px[2] = saturate(r_px[2] / a);
 			}
-			r_px[3] = saturate(a * s.opacity);
+			r_px[3] = saturate(a * s.opacity) * smoothstepf(1.0f, 0.8f, r);
 			return;
 		}
 		case TYPE_FLASH: {
@@ -1517,7 +1591,7 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 			const float halo = param(c, 5);
 			const float intensity = param(c, 6);
 			V3 e = mix3(cb, white, 0.7f) * (std::exp(-(r * r) / (core * core)) * 4.0f);
-			e += cb * (core * 0.6f / (r + core * 0.6f)) * 0.9f;
+			e += mix3(ca, cb, 0.32f) * (0.55f * std::exp(-r * 5.0f));
 			if (rays > 0 && ray_len > 0.0f) {
 				const float jitter = gnoise3(angle * 3.0f, c.t * 2.0f, 0.0f, s.seed) * 0.15f;
 				const float a = std::fabs(std::cos(angle * float(rays) * 0.5f + jitter));
@@ -1534,7 +1608,7 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 				const float hd = (r - hr) / 0.05f;
 				e += ca * (std::exp(-hd * hd) * halo * 0.6f);
 			}
-			e = e * smoothstepf(1.0f, 0.85f, r);
+			e = e * smoothstepf(1.0f, 0.32f, r);
 			write_pixel(r_px, e * intensity, 0.0f, s);
 			return;
 		}
@@ -2470,7 +2544,9 @@ void render_decal(const FrameContext &c, float x, float y, float *r_px, float &h
 			const float bx = x + size * bias * 0.4f;
 			const float br = len2(bx, y);
 			const float outline = fbm(V3(std::cos(std::atan2(y, bx)) * 2.2f, std::sin(std::atan2(y, bx)) * 2.2f, 0.0f) + seed_offset(s.seed), 4, 0.6f, s.seed);
-			float field = size * (1.0f + ragged * 0.5f * outline) - br;
+			// Break the silhouette with smaller lobes and thin runs of liquid.
+			const float flecks = fbm(V3(bx * 19.0f, y * 24.0f, 0.0f) + seed_offset(s.seed), 4, 0.57f, s.seed + 8u);
+			float field = size * (0.89f + ragged * (0.98f * outline + 0.55f * flecks)) - br;
 			// Droplets and elongated drops (precomputed in setup_frame).
 			for (int i = 0; i < c.disk_count; i++) {
 				const float dx = x - c.disks[i][0];
@@ -2479,10 +2555,10 @@ void render_decal(const FrameContext &c, float x, float y, float *r_px, float &h
 				const float da = std::atan2(c.disks[i][1], c.disks[i][0]);
 				const float ux = dx * std::cos(da) + dy * std::sin(da);
 				const float uy = -dx * std::sin(da) + dy * std::cos(da);
-				field = maxf(field, c.disks[i][2] - len2(ux / stretch, uy));
+				field = maxf(field, c.disks[i][2] * (1.0f + 0.5f * ragged * flecks) - len2(ux / stretch, uy));
 			}
 			(void)spread;
-			const float alpha = smoothstepf(-0.004f, 0.004f, field);
+			const float alpha = smoothstepf(-0.008f, 0.008f, field) * smoothstepf(0.99f, 0.91f, r);
 			const float thick = saturate(field / maxf(size * 0.5f, 1e-3f));
 			const float n = fbm(V3(x * 7.0f, y * 7.0f, 0.0f) + seed_offset(s.seed + 4u), 3, 0.5f, s.seed + 4u) * 0.5f + 0.5f;
 			const V3 color = mix3(cb, ca, saturate(thick * variation * 1.5f + (n - 0.5f) * variation));

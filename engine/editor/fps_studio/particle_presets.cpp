@@ -104,6 +104,9 @@ EmitterBuilder add_emitter(ParticleEffect3D *p_effect, const String &p_name, int
 	material->set_blend_mode(p_blend == BLEND_ADD ? BaseMaterial3D::BLEND_MODE_ADD : BaseMaterial3D::BLEND_MODE_MIX);
 	material->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
 	material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	// The billboard transform otherwise discards the particle scale,
+	// including the size-over-life curve and random size variation.
+	material->set_flag(BaseMaterial3D::FLAG_BILLBOARD_KEEP_SCALE, true);
 	material->set_flag(BaseMaterial3D::FLAG_DISABLE_FOG, p_blend == BLEND_ADD);
 	// Velocity-aligned streaks are oriented by the emitter, everything else
 	// faces the camera and can spin.
@@ -125,6 +128,13 @@ EmitterBuilder add_emitter(ParticleEffect3D *p_effect, const String &p_name, int
 	return builder;
 }
 
+void set_param(TextureRequest &r_request, const char *p_key, float p_value) {
+	const int index = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(r_request.settings.type), p_key);
+	if (index >= 0) {
+		r_request.settings.params[index] = p_value;
+	}
+}
+
 TextureRequest make_texture(Node *p_emitter, int p_type, const String &p_file_name, int p_resolution, int p_columns = 1, double p_duration = 1.0, bool p_lifecycle = false) {
 	TextureRequest request;
 	request.emitter = p_emitter;
@@ -135,21 +145,23 @@ TextureRequest make_texture(Node *p_emitter, int p_type, const String &p_file_na
 	// Keep edited project textures intact while letting new presets use
 	// the revised generators and new defaults instead of cached old PNGs.
 	const bool revised = p_type == VFXTextureGenerator::TYPE_BULLET_HOLE || p_type == VFXTextureGenerator::TYPE_SCORCH ||
-			p_type == VFXTextureGenerator::TYPE_FLASH || p_type == VFXTextureGenerator::TYPE_FIRE ||
-			p_type == VFXTextureGenerator::TYPE_EXPLOSION || p_type == VFXTextureGenerator::TYPE_SOFT_SMOKE;
-	request.file_name = revised ? p_file_name + "_v2" : p_file_name;
+			p_type == VFXTextureGenerator::TYPE_FIRE || p_type == VFXTextureGenerator::TYPE_EXPLOSION || p_type == VFXTextureGenerator::TYPE_SOFT_SMOKE;
+	const bool revised_v3 = p_type == VFXTextureGenerator::TYPE_FLASH || p_type == VFXTextureGenerator::TYPE_PLASMA ||
+			p_type == VFXTextureGenerator::TYPE_ELECTRIC_ARC || p_type == VFXTextureGenerator::TYPE_SPARK || p_type == VFXTextureGenerator::TYPE_SPLATTER;
+	if (p_type == VFXTextureGenerator::TYPE_SPLATTER) {
+		set_param(request, "droplets", 58.0f);
+	}
+	request.file_name = p_file_name;
+	if (revised_v3) {
+		request.file_name += "_v3";
+	} else if (revised) {
+		request.file_name += "_v2";
+	}
 	request.resolution = p_resolution;
 	request.columns = p_columns;
 	request.sheet_duration = p_duration;
 	request.lifecycle = p_lifecycle;
 	return request;
-}
-
-void set_param(TextureRequest &r_request, const char *p_key, float p_value) {
-	const int index = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(r_request.settings.type), p_key);
-	if (index >= 0) {
-		r_request.settings.params[index] = p_value;
-	}
 }
 
 void set_colors(TextureRequest &r_request, const Color &p_a, const Color &p_b) {
@@ -320,9 +332,10 @@ void build_explosion(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 	set_param(flash_texture, "core", 0.25f);
 	r_textures.push_back(flash_texture);
 
-	EmitterBuilder fireball = add_emitter(p_effect, "Fireball", 7, 1.4, true, 1.0, 2.2, BLEND_ALPHA);
+	EmitterBuilder fireball = add_emitter(p_effect, "Fireball", 4, 1.4, true, 1.0, 2.5, BLEND_ALPHA);
+	fireball.node->set_position(Vector3(0, 0.62, 0));
 	fireball.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.5);
-	fireball.set("spread", 180.0).set("initial_velocity", Vector2(0.4, 1.4)).set("damping", Vector2(1.0, 2.0)).set("gravity", Vector3(0, 0.6, 0));
+	fireball.set("direction", Vector3(0, 1, 0)).set("spread", 75.0).set("initial_velocity", Vector2(0.35, 1.1)).set("damping", Vector2(1.0, 2.0)).set("gravity", Vector3(0, 0.6, 0));
 	fireball.process->set_lifetime_randomness(0.23);
 	fireball.set("angle", Vector2(-45, 45)).set("scale", Vector2(0.75, 1.48)).set("anim_speed", Vector2(1.0, 1.0));
 	fireball.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.55), Vector2(0.3, 1.0), Vector2(1, 1.25) }, 1.5f));
@@ -476,9 +489,10 @@ void build_blood_hit(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 void build_smoke_plume(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 20, 4.5, false, 0.0, 2.3, BLEND_ALPHA);
 	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.35);
-	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 14.0).set("initial_velocity", Vector2(0.6, 1.2)).set("damping", Vector2(0.1, 0.3)).set("gravity", Vector3(0, 0.25, 0));
+	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 14.0).set("initial_velocity", Vector2(0.95, 1.38)).set("damping", Vector2(0.0, 0.13)).set("gravity", Vector3(0.09, 0.28, 0));
 	smoke.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-15, 15)).set("scale", Vector2(0.8, 1.3));
-	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.6).set("turbulence_noise_scale", 3.0);
+	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.4).set("turbulence_noise_scale", 3.0);
+	smoke.set("color", Color(0.72, 0.71, 0.7, 0.78));
 	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.36, 0.34, 0.33, 0.0) }, { 0.12f, Color(0.4, 0.38, 0.36, 0.7) }, { 1.0f, Color(0.6, 0.6, 0.62, 0.0) } }));
 	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.4), Vector2(1, 1.0) }));
 	smoke.node->set("preprocess", 4.0);
@@ -486,40 +500,53 @@ void build_smoke_plume(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 }
 
 void build_fire(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
-	EmitterBuilder flames = add_emitter(p_effect, "Flames", 11, 0.9, false, 0.0, 0.92, BLEND_ADD);
-	flames.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.22);
-	flames.set("direction", Vector3(0, 1, 0)).set("spread", 8.0).set("initial_velocity", Vector2(0.4, 0.9)).set("gravity", Vector3(0, 1.2, 0)).set("angle", Vector2(-8, 8)).set("anim_offset", Vector2(0.0, 1.0));
-	flames.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.7), Vector2(0.3, 1.0), Vector2(1, 0.35) }));
-	flames.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.15, 1), Vector2(0.7, 0.8), Vector2(1, 0) }));
-	flames.process->set_lifetime_randomness(0.24);
-	flames.set("scale", Vector2(0.68, 1.16)).set("color", Color(1.0, 0.95, 0.9, 0.7));
-	flames.node->set("preprocess", 1.0);
+	// The sheet already contains the entire fire. Its base stays fixed while
+	// the rising flow moves inside it. One cycle per lifetime, no fade or spin.
+	const double period = 64.0 / 30.0;
+	EmitterBuilder flames = add_emitter(p_effect, "Flames", 1, period, false, 0.0, 1.65, BLEND_ALPHA);
+	flames.node->set_position(Vector3(0, 0.705, 0));
+	flames.node->set_use_local_coordinates(true);
+	flames.node->set_fixed_fps(60);
+	flames.material->set_proximity_fade_enabled(false);
+	flames.material->set_billboard_mode(BaseMaterial3D::BILLBOARD_FIXED_Y);
+	flames.material->set_feature(BaseMaterial3D::FEATURE_PARTICLES_ANIMATION, true);
 	flames.material->set_flag(BaseMaterial3D::FLAG_PARTICLES_ANIM_BLEND, true);
-	TextureRequest flame_texture = make_texture(flames.node, VFXTextureGenerator::TYPE_FIRE, "fire_flames", 1024, 4, 1.0, false);
+	TextureRequest flame_texture = make_texture(flames.node, VFXTextureGenerator::TYPE_FIRE, "fire_bed", 2048, 8, period);
+	set_param(flame_texture, "bed", 1.0f);
+	set_param(flame_texture, "width", 0.64f);
+	set_param(flame_texture, "height", 0.96f);
+	set_param(flame_texture, "turbulence", 1.05f);
+	set_param(flame_texture, "curl", 0.83f);
+	set_colors(flame_texture, Color(1.0, 0.2, 0.024), Color(1.0, 0.69, 0.18));
 	r_textures.push_back(flame_texture);
 
-	EmitterBuilder embers = add_emitter(p_effect, "Embers", 14, 2.0, false, 0.0, 0.05, BLEND_ADD);
-	embers.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.3);
-	embers.set("direction", Vector3(0, 1, 0)).set("spread", 20.0).set("initial_velocity", Vector2(0.8, 1.8)).set("gravity", Vector3(0, 0.4, 0)).set("scale", Vector2(0.5, 1.2));
-	embers.set("turbulence_enabled", true).set("turbulence_noise_strength", 1.2).set("turbulence_noise_scale", 2.0);
-	embers.process->set_color_ramp(make_ramp({ { 0.0f, Color(1.0, 0.8, 0.4, 1.0) }, { 1.0f, Color(1.0, 0.3, 0.05, 0.0) } }));
-	embers.node->set("preprocess", 2.0);
-	embers.material->set_proximity_fade_enabled(false);
-	TextureRequest ember_texture = make_texture(embers.node, VFXTextureGenerator::TYPE_FLASH, "fire_ember", 128);
-	set_param(ember_texture, "core", 0.15f);
-	set_param(ember_texture, "intensity", 1.2f);
+	EmitterBuilder embers = add_emitter(p_effect, "Embers", 18, 1.45, false, 0.0, 0.045, BLEND_ADD, true);
+	embers.node->set_position(Vector3(0, 0.16, 0));
+	embers.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_BOX)).set("emission_box_extents", Vector3(0.35, 0.06, 0.25));
+	embers.set("direction", Vector3(0, 1, 0)).set("spread", 16.0).set("initial_velocity", Vector2(0.6, 1.55)).set("gravity", Vector3(0, 0.25, 0)).set("scale", Vector2(0.44, 1.1));
+	embers.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.45).set("turbulence_noise_scale", 1.8);
+	embers.process->set_lifetime_randomness(0.48);
+	embers.process->set_color_ramp(make_ramp({ { 0.0f, Color(1.0, 0.76, 0.35, 0.0) }, { 0.19f, Color(1.0, 0.65, 0.22, 1.0) }, { 1.0f, Color(1.0, 0.22, 0.03, 0.0) } }));
+	embers.node->set("preprocess", 1.45);
+	TextureRequest ember_texture = make_texture(embers.node, VFXTextureGenerator::TYPE_SPARK, "fire_cinder", 128);
+	set_param(ember_texture, "thickness", 0.074f);
+	set_param(ember_texture, "glow", 0.46f);
 	r_textures.push_back(ember_texture);
 
-	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 10, 3.0, false, 0.0, 1.4, BLEND_ALPHA);
-	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.2);
-	smoke.node->set_position(Vector3(0, 0.8, 0));
-	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 12.0).set("initial_velocity", Vector2(0.5, 0.9)).set("gravity", Vector3(0, 0.3, 0)).set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-15, 15));
-	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.15, 0.14, 0.13, 0.0) }, { 0.2f, Color(0.2, 0.19, 0.18, 0.5) }, { 1.0f, Color(0.35, 0.35, 0.36, 0.0) } }));
-	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.5), Vector2(1, 1.0) }));
-	smoke.node->set("preprocess", 3.0);
+	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 7, 1.95, false, 0.0, 1.15, BLEND_ALPHA);
+	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_BOX)).set("emission_box_extents", Vector3(0.19, 0.07, 0.15));
+	smoke.node->set_position(Vector3(0, 0.65, 0));
+	smoke.set("direction", Vector3(0.13, 1, 0)).set("spread", 12.0).set("initial_velocity", Vector2(0.52, 0.92)).set("gravity", Vector3(0.06, 0.12, 0));
+	smoke.set("angular_velocity", Vector2(-32, 32)).set("scale", Vector2(0.72, 1.08));
+	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.19, 0.12, 0.07, 0.0) }, { 0.24f, Color(0.27, 0.23, 0.20, 0.18) }, { 0.56f, Color(0.26, 0.25, 0.24, 0.1) }, { 1.0f, Color(0.3, 0.29, 0.29, 0.0) } }));
+	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.45), Vector2(1, 1.0) }));
+	smoke.node->set("preprocess", 1.95);
 	r_textures.push_back(make_soft_smoke(smoke));
+	// Avoid blowing out overlapping smoke cards with the fire's own light.
+	smoke.material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	smoke.material->set_render_priority(-1);
 
-	add_light(p_effect, "FireLight", Color(1.0, 0.55, 0.22), 2.5, 6.0, 0.0, 0.0, 0.45, Vector3(0, 0.45, 0));
+	add_light(p_effect, "FireLight", Color(1.0, 0.47, 0.16), 1.65, 4.5, 0.0, 0.0, 0.27, Vector3(0, 0.4, 0));
 	set_sound_recipe(add_sound_slot(p_effect, 3.0, 30.0), VFXSoundGenerator::SOUND_FIRE_LOOP, "fire_loop", -6.0, 1);
 }
 
@@ -617,9 +644,10 @@ void build_glass_shatter(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_t
 	EmitterBuilder glints = add_emitter(p_effect, "Glints", 12, 0.5, true, 0.9, 0.12, BLEND_ADD);
 	glints.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_BOX)).set("emission_box_extents", Vector3(0.5, 0.5, 0.02));
 	glints.set("direction", Vector3(0, 0, 1)).set("spread", 50.0).set("initial_velocity", Vector2(1.0, 3.0)).set("gravity", Vector3(0, -4.0, 0));
-	glints.set("color", Color(0.85, 0.95, 1.0, 1.0));
+	glints.set("color", Color(0.54, 0.84, 1.0, 0.68));
 	glints.process->set_alpha_curve(make_curve({ Vector2(0, 1), Vector2(1, 0) }));
-	TextureRequest glint_texture = make_texture(glints.node, VFXTextureGenerator::TYPE_FLASH, "impact_glow", 128);
+	TextureRequest glint_texture = make_texture(glints.node, VFXTextureGenerator::TYPE_FLASH, "glass_glint", 128);
+	set_colors(glint_texture, Color(0.29, 0.64, 0.95), WHITE_TINT_B);
 	r_textures.push_back(glint_texture);
 
 	set_sound_recipe(add_sound_slot(p_effect, 5.0, 50.0), VFXSoundGenerator::SOUND_GLASS_SHATTER, "glass_shatter", 0.0);
@@ -647,14 +675,16 @@ void build_electric_sparks(ParticleEffect3D *p_effect, Vector<TextureRequest> &r
 
 void build_steam_leak(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Jet along +Z from a broken pipe.
-	EmitterBuilder steam = add_emitter(p_effect, "Steam", 40, 1.6, false, 0.0, 0.6, BLEND_ALPHA);
-	steam.set("direction", Vector3(0, 0, 1)).set("spread", 6.0).set("initial_velocity", Vector2(4.0, 6.0)).set("damping", Vector2(3.0, 4.0)).set("gravity", Vector3(0, 0.8, 0));
-	steam.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-30, 30)).set("color", Color(0.95, 0.97, 1.0, 0.35));
-	steam.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.5).set("turbulence_noise_scale", 2.5);
-	steam.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.15), Vector2(1, 1.5) }, 1.5f));
+	EmitterBuilder steam = add_emitter(p_effect, "Steam", 78, 1.6, false, 0.0, 0.72, BLEND_ALPHA);
+	steam.set("direction", Vector3(0, 0, 1)).set("spread", 6.0).set("initial_velocity", Vector2(3.0, 4.8)).set("damping", Vector2(2.0, 3.0)).set("gravity", Vector3(0, 0.8, 0));
+	steam.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-30, 30)).set("color", Color(0.88, 0.92, 1.0, 0.32));
+	steam.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.29).set("turbulence_noise_scale", 2.5);
+	steam.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.28), Vector2(1, 1.5) }, 1.5f));
 	steam.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.1, 1), Vector2(1, 0) }));
 	steam.node->set("preprocess", 2.0);
 	r_textures.push_back(make_soft_smoke(steam));
+	steam.set("scale", Vector2(0.86, 1.3));
+	steam.material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
 	set_sound_recipe(add_sound_slot(p_effect, 3.0, 25.0), VFXSoundGenerator::SOUND_STEAM_HISS, "steam_hiss", -6.0);
 }
 
@@ -689,21 +719,23 @@ void build_signal_flare(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 16, 3.5, false, 0.0, 1.4, BLEND_ALPHA);
 	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 10.0).set("initial_velocity", Vector2(0.6, 1.0)).set("gravity", Vector3(0, 0.3, 0)).set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-15, 15));
 	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.4).set("turbulence_noise_scale", 3.0);
-	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.9, 0.3, 0.25, 0.0) }, { 0.15f, Color(0.85, 0.35, 0.3, 0.6) }, { 1.0f, Color(0.7, 0.55, 0.55, 0.0) } }));
+	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.9, 0.3, 0.25, 0.0) }, { 0.15f, Color(0.85, 0.25, 0.16, 0.35) }, { 1.0f, Color(0.7, 0.55, 0.55, 0.0) } }));
 	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.3), Vector2(1, 1.0) }));
 	smoke.node->set("preprocess", 3.0);
 	r_textures.push_back(make_soft_smoke(smoke));
 
+	smoke.material->set_render_priority(-1);
+	smoke.material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
 	add_light(p_effect, "FlareLight", Color(1.0, 0.2, 0.12), 3.0, 9.0, 0.0, 0.0, 0.35, Vector3(0, 0.1, 0));
 	set_sound_recipe(add_sound_slot(p_effect, 2.0, 20.0), VFXSoundGenerator::SOUND_FLARE_BURN, "flare_burn", -6.0);
 }
 
 void build_dust_landing(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Flat ring of dust along the ground (landing, heavy footstep, body fall).
-	EmitterBuilder dust = add_emitter(p_effect, "Dust", 14, 1.2, true, 0.95, 0.6, BLEND_ALPHA);
+	EmitterBuilder dust = add_emitter(p_effect, "Dust", 23, 1.2, true, 0.95, 0.82, BLEND_ALPHA);
 	dust.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.2);
 	dust.set("direction", Vector3(1, 0, 0)).set("spread", 180.0).set("flatness", 1.0).set("initial_velocity", Vector2(1.5, 3.0)).set("damping", Vector2(3.5, 4.5)).set("gravity", Vector3(0, 0.15, 0));
-	dust.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-30, 30)).set("color", Color(0.6, 0.55, 0.48, 0.5));
+	dust.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-30, 30)).set("color", Color(0.6, 0.55, 0.48, 0.34));
 	dust.node->set_position(Vector3(0, 0.1, 0));
 	dust.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.4), Vector2(1, 1.0) }));
 	dust.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.1, 1), Vector2(1, 0) }));
@@ -712,7 +744,7 @@ void build_dust_landing(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 
 void build_ambient_dust(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Slowly drifting motes in a 6 x 3 x 6 m volume, visible in light shafts.
-	EmitterBuilder motes = add_emitter(p_effect, "Motes", 80, 8.0, false, 0.0, 0.025, BLEND_ADD);
+	EmitterBuilder motes = add_emitter(p_effect, "Motes", 80, 8.0, false, 0.0, 0.045, BLEND_ADD);
 	motes.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_BOX)).set("emission_box_extents", Vector3(3.0, 1.5, 3.0));
 	motes.set("spread", 180.0).set("initial_velocity", Vector2(0.02, 0.08)).set("gravity", Vector3(0, -0.01, 0)).set("scale", Vector2(0.5, 1.2));
 	motes.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.15).set("turbulence_noise_scale", 4.0);
@@ -723,6 +755,7 @@ void build_ambient_dust(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 	motes.node->set("preprocess", 8.0);
 	TextureRequest mote_texture = make_texture(motes.node, VFXTextureGenerator::TYPE_FLASH, "dust_mote", 64);
 	set_colors(mote_texture, WHITE_TINT_A, WHITE_TINT_B);
+	set_param(mote_texture, "core", 0.22f);
 	r_textures.push_back(mote_texture);
 }
 
@@ -730,11 +763,15 @@ void build_bullet_tracer(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_t
 	// One fast streak along -Z (weapon forward); spawn it at the muzzle.
 	EmitterBuilder tracer = add_emitter(p_effect, "Tracer", 1, 0.15, true, 1.0, 0.05, BLEND_ADD, true);
 	Ref<QuadMesh> streak = tracer.node->get_draw_pass_mesh(0);
-	streak->set_size(Vector2(0.05, 2.0));
+	streak->set_size(Vector2(0.12, 2.0));
 	tracer.set("direction", Vector3(0, 0, -1)).set("spread", 0.0).set("initial_velocity", Vector2(250.0, 250.0));
 	tracer.process->set_color_ramp(make_ramp({ { 0.0f, Color(1.0, 0.95, 0.7, 1.0) }, { 1.0f, Color(1.0, 0.6, 0.2, 0.6) } }));
 	tracer.node->set_visibility_aabb(AABB(Vector3(-1, -1, -40), Vector3(2, 2, 41)));
-	r_textures.push_back(make_texture(tracer.node, VFXTextureGenerator::TYPE_SPARK, "spark_streak", 128));
+	TextureRequest streak_texture = make_texture(tracer.node, VFXTextureGenerator::TYPE_SPARK, "tracer_streak", 128);
+	set_param(streak_texture, "thickness", 0.08f);
+	set_param(streak_texture, "glow", 0.42f);
+	set_param(streak_texture, "length", 1.55f);
+	r_textures.push_back(streak_texture);
 }
 
 // Solid 3D pieces (casings, gibs) instead of camera-facing quads: lit mesh
@@ -764,7 +801,7 @@ void build_shell_eject(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 	shell->set_height(0.022);
 	shell->set_radial_segments(10);
 	shell->set_rings(1);
-	use_solid_mesh(casing, shell, Color(0.78, 0.6, 0.26), 1.0, 0.32);
+	use_solid_mesh(casing, shell, Color(0.82, 0.63, 0.28), 0.78, 0.32);
 	casing.node->set_use_local_coordinates(false);
 	casing.set("direction", Vector3(1, 0.8, 0.15)).set("spread", 12.0).set("initial_velocity", Vector2(1.8, 2.6)).set("gravity", Vector3(0, -9.8, 0));
 	casing.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-900, 900));
@@ -790,12 +827,13 @@ void build_rocket_trail(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 	r_textures.push_back(flame_texture);
 
 	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 60, 2.8, false, 0.0, 0.9, BLEND_ALPHA);
-	smoke.set("direction", Vector3(0, 0, 1)).set("spread", 10.0).set("initial_velocity", Vector2(0.3, 0.8)).set("damping", Vector2(0.6, 1.0)).set("gravity", Vector3(0, 0.15, 0));
+	smoke.set("direction", Vector3(0, 0, 1)).set("spread", 10.0).set("initial_velocity", Vector2(1.0, 1.8)).set("damping", Vector2(0.65, 1.05)).set("gravity", Vector3(0, 0.15, 0));
 	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.35).set("turbulence_noise_scale", 3.0);
-	smoke.set("color", Color(0.75, 0.74, 0.72, 0.6));
+	smoke.set("color", Color(0.68, 0.66, 0.64, 0.35));
 	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.25), Vector2(1, 1.4) }, 1.5f));
 	smoke.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.06, 1), Vector2(1, 0) }));
 	r_textures.push_back(make_soft_smoke(smoke));
+	smoke.material->set_render_priority(-1);
 
 	EmitterBuilder sparks = add_emitter(p_effect, "Sparks", 16, 0.4, false, 0.0, 0.06, BLEND_ADD, true);
 	sparks.set("direction", Vector3(0, 0, 1)).set("spread", 25.0).set("initial_velocity", Vector2(2.0, 5.0)).set("gravity", Vector3(0, -6.0, 0));
@@ -876,7 +914,7 @@ void build_tracer_trail(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 	// A streak that flies from the muzzle to where the bullet hit: spawn it at
 	// the muzzle and call set_target_position(hit). Without a target it flies
 	// along -Z for its window (about 100 m).
-	Trail3D *tracer = add_trail(p_effect, "Tracer", 0.05, 0.035, true, { { 0.0f, Color(1.0, 0.95, 0.75, 1.0) }, { 1.0f, Color(1.0, 0.55, 0.15, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.3) });
+	Trail3D *tracer = add_trail(p_effect, "Tracer", 0.05, 0.055, true, { { 0.0f, Color(1.0, 0.95, 0.75, 1.0) }, { 1.0f, Color(1.0, 0.55, 0.15, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.3) });
 	tracer->set_min_section_length(0.5);
 	set_trail_flight(tracer, Vector3(0, 0, -220), Vector3());
 	tracer->set_meta(ParticleEffect3D::META_TRAIL_TO_TARGET, true);
@@ -896,9 +934,9 @@ void build_debris_trails(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_t
 	smoke->set_meta(ParticleEffect3D::META_TRAIL_SEED, seed);
 	ParticleEffect3D::set_emitter_duration(smoke, 1.1);
 
-	Trail3D *fire = add_trail(p_effect, "BurningHead", 0.12, 0.25, true, { { 0.0f, Color(1.0, 0.85, 0.5, 1.0) }, { 1.0f, Color(1.0, 0.3, 0.05, 0.0) } }, { Vector2(0, 1), Vector2(1, 0.2) });
+	Trail3D *fire = add_trail(p_effect, "BurningHead", 0.12, 0.22, true, { { 0.0f, Color(1.0, 0.85, 0.5, 1.0) }, { 1.0f, Color(1.0, 0.3, 0.05, 0.0) } }, { Vector2(0, 0.1), Vector2(0.22, 1.0), Vector2(1, 0.0) });
 	set_trail_flight(fire, Vector3(0, 10, 0), Vector3(0, -9.8, 0), 70.0, 0.35, 0.5);
-	use_trail_material(fire, true, 0.6, 0.0, 2.0);
+	use_trail_material(fire, true, 0.95, 0.48, 1.6);
 	fire->set_meta(ParticleEffect3D::META_TRAIL_COUNT, count);
 	fire->set_meta(ParticleEffect3D::META_TRAIL_SEED, seed);
 	ParticleEffect3D::set_emitter_duration(fire, 0.7); // Burns out before the smoke ends.
@@ -919,16 +957,18 @@ void build_melee_swing(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 void build_energy_swirl(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Continuous aura: two rings of three glowing trails circling in opposite
 	// directions (around a pickup, a charging device, a teleport).
-	Trail3D *low = add_trail(p_effect, "SwirlLow", 0.45, 0.08, true, { { 0.0f, Color(0.7, 0.9, 1.0, 1.0) }, { 1.0f, Color(0.2, 0.5, 1.0, 0.0) } }, { Vector2(0, 1), Vector2(1, 0) });
+	Trail3D *low = add_trail(p_effect, "SwirlLow", 0.45, 0.08, true, { { 0.0f, Color(0.7, 0.9, 1.0, 1.0) }, { 1.0f, Color(0.2, 0.5, 1.0, 0.0) } }, { Vector2(0, 0), Vector2(0.12, 1), Vector2(1, 0) });
+	low->set_min_section_length(0.025);
 	low->set_position(Vector3(0.5, 0.3, 0));
 	low->set_meta(ParticleEffect3D::META_TRAIL_ORBIT, 360.0);
 	low->set_meta(ParticleEffect3D::META_TRAIL_COUNT, 3);
-	use_trail_material(low, true, 0.5, 0.0, 2.0);
-	Trail3D *high = add_trail(p_effect, "SwirlHigh", 0.45, 0.06, true, { { 0.0f, Color(0.8, 0.95, 1.0, 1.0) }, { 1.0f, Color(0.3, 0.6, 1.0, 0.0) } }, { Vector2(0, 1), Vector2(1, 0) });
+	use_trail_material(low, true, 0.9, 0.0, 1.5);
+	Trail3D *high = add_trail(p_effect, "SwirlHigh", 0.45, 0.06, true, { { 0.0f, Color(0.8, 0.95, 1.0, 1.0) }, { 1.0f, Color(0.3, 0.6, 1.0, 0.0) } }, { Vector2(0, 0), Vector2(0.12, 1), Vector2(1, 0) });
+	high->set_min_section_length(0.025);
 	high->set_position(Vector3(0.38, 1.0, 0));
 	high->set_meta(ParticleEffect3D::META_TRAIL_ORBIT, -300.0);
 	high->set_meta(ParticleEffect3D::META_TRAIL_COUNT, 3);
-	use_trail_material(high, true, 0.5, 0.0, 2.0);
+	use_trail_material(high, true, 0.9, 0.0, 1.5);
 	add_light(p_effect, "SwirlLight", Color(0.55, 0.75, 1.0), 1.5, 4.0, 0.0, 0.0, 0.2, Vector3(0, 0.65, 0));
 }
 
@@ -990,7 +1030,7 @@ void build_energy_ball(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 	// Glowing energy orb (place it on a projectile or a dispenser).
 	EmitterBuilder core = add_emitter(p_effect, "Core", 3, 0.4, false, 0.0, 0.7, BLEND_ADD);
 	core.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-90, 90)).set("scale", Vector2(0.9, 1.1));
-	core.set("color", Color(2.2, 2.4, 3.0, 1.0)); // HDR: blooms with Glow.
+	core.set("color", Color(0.58, 0.74, 1.0, 0.63));
 	core.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.2, 1), Vector2(0.8, 1), Vector2(1, 0) }));
 	core.node->set("preprocess", 0.5);
 	TextureRequest core_texture = make_texture(core.node, VFXTextureGenerator::TYPE_PLASMA, "energy_ball_core", 256);
@@ -998,7 +1038,7 @@ void build_energy_ball(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 	r_textures.push_back(core_texture);
 
 	EmitterBuilder halo = add_emitter(p_effect, "Halo", 1, 1.0, false, 0.0, 1.6, BLEND_ADD);
-	halo.set("color", Color(0.4, 0.6, 1.0, 0.6));
+	halo.set("color", Color(0.4, 0.6, 1.0, 0.42));
 	halo.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.9), Vector2(0.5, 1.0), Vector2(1, 0.9) }));
 	halo.node->set("preprocess", 1.0);
 	TextureRequest halo_texture = make_texture(halo.node, VFXTextureGenerator::TYPE_FLASH, "energy_ball_halo", 256);
@@ -1007,7 +1047,7 @@ void build_energy_ball(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_tex
 
 	EmitterBuilder wisps = add_emitter(p_effect, "Wisps", 6, 0.15, false, 0.3, 0.6, BLEND_ADD);
 	wisps.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE_SURFACE)).set("emission_sphere_radius", 0.15);
-	wisps.set("angle", RANDOM_ANGLE).set("scale", Vector2(0.6, 1.1)).set("color", Color(0.7, 0.85, 1.0, 1.0));
+	wisps.set("angle", RANDOM_ANGLE).set("scale", Vector2(0.6, 1.1)).set("color", Color(0.7, 0.85, 1.0, 0.58));
 	wisps.process->set_alpha_curve(make_curve({ Vector2(0, 1), Vector2(1, 0) }));
 	r_textures.push_back(make_texture(wisps.node, VFXTextureGenerator::TYPE_ELECTRIC_ARC, "electric_arc", 256));
 
@@ -1045,7 +1085,7 @@ void build_antlion_blood(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_t
 void build_spark_shower(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
 	// Broken ceiling light: irregular bursts of falling sparks that bounce on
 	// the floor, with a buzzing flicker. Place it at the fixture.
-	EmitterBuilder sparks = add_emitter(p_effect, "Sparks", 28, 1.4, false, 0.85, 0.09, BLEND_ADD, true);
+	EmitterBuilder sparks = add_emitter(p_effect, "Sparks", 28, 1.4, false, 0.72, 0.165, BLEND_ADD, true);
 	sparks.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.08);
 	sparks.set("direction", Vector3(0, -1, 0)).set("spread", 35.0).set("initial_velocity", Vector2(0.5, 2.5)).set("gravity", Vector3(0, -9.8, 0)).set("scale", Vector2(0.4, 1.0));
 	sparks.process->set_color_ramp(make_ramp({ { 0.0f, Color(1.0, 0.98, 0.85, 1.0) }, { 0.35f, Color(1.0, 0.75, 0.3, 1.0) }, { 1.0f, Color(0.9, 0.3, 0.05, 0.0) } }));
@@ -1504,7 +1544,7 @@ String get_preset_description(int p_preset) {
 		case PRESET_SMOKE_PLUME:
 			return "Continuous rising smoke column with turbulence.";
 		case PRESET_FIRE:
-			return "Continuous animated flames, embers and smoke.";
+			return "Grounded, looping flames with rising embers, light smoke and a flickering light.";
 		case PRESET_WOOD_IMPACT:
 			return "Wood dust, splinters that bounce off the level and a wood bullet hole decal along +Y (surface normal).";
 		case PRESET_WATER_SPLASH:

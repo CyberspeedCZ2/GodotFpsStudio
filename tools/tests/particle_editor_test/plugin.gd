@@ -127,6 +127,17 @@ func _run() -> void:
 		var instance = scene.instantiate() if scene else null
 		check(instance is ParticleEffect3D and instance.get_child_count() > 0, path.get_file() + " is an effect with tracks")
 		if instance:
+			if instance.name == &"Fire":
+				var flames := instance.get_node_or_null("Flames") as GPUParticles3D
+				check(flames != null and flames.amount == 1 and flames.local_coords and not flames.one_shot, "one anchored fire source")
+				if flames:
+					var process := flames.process_material as ParticleProcessMaterial
+					check(process != null and process.gravity == Vector3.ZERO and process.initial_velocity_max == 0.0, "flame sheet stays at its source")
+					var quad := flames.draw_pass_1 as QuadMesh
+					var mat := quad.material as BaseMaterial3D if quad else null
+					check(mat != null and mat.particles_anim_enabled and mat.particles_anim_loop and mat.particles_anim_blend, "fire animates a blended loop")
+					if mat:
+						check(mat.particles_anim_h_frames * mat.particles_anim_v_frames == 64 and mat.billboard_keep_scale, "64 fire frames at particle scale")
 			instance.free()
 	for path in [baked[0], baked[baked.size() / 2], baked[baked.size() - 1]] if baked.size() > 2 else baked:
 		plugin.open_effect(path)

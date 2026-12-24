@@ -169,7 +169,35 @@ static void check_impact_surfaces() {
 	}
 }
 
+static void check_fire_loop() {
+	Settings settings;
+	settings.type = TYPE_FIRE;
+	apply_type_defaults(settings);
+	settings.params[find_param(get_type_info(TYPE_FIRE), "bed")] = 1.0f;
+	settings.loop_duration = 64.0f / 30.0f;
+	settings.time = 0.0f;
+	const Pixels first = render(settings, 64, 8);
+	Pixels previous = first;
+	int total = 0;
+	for (int frame = 1; frame <= 64; frame++) {
+		settings.time = settings.loop_duration * frame / 64;
+		Pixels current = render(settings, 64, 8);
+		int change = 0;
+		for (size_t i = 3; i < first.size(); i += 4) {
+			change += std::abs(int(current[i]) - int(previous[i]));
+		}
+		assert(change > 0);
+		if (frame == 64) {
+			assert(current == first);
+			assert(change < 2 * total / 63); // No large jump across the seam.
+		}
+		total += change;
+		previous.swap(current);
+	}
+}
+
 int main() {
+	check_fire_loop();
 	check_impact_surfaces();
 	for (int i = 0; i < get_type_count(); ++i) {
 		const TypeInfo &type = *get_type_info_by_index(i);

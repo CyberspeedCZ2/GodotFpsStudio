@@ -213,6 +213,7 @@ static constexpr int VFX_ROW_BATCH = 8;
 
 static VFXTextureGenerator::Settings sample_sheet_frame(VFXTextureGenerator::Settings p_settings, int p_index, int p_count, double p_duration) {
 	p_settings.frame_index = p_index;
+	p_settings.loop_duration = float(p_duration);
 	p_settings.time = float(double(p_index) * p_duration / p_count);
 	p_settings.life = float(p_index) / float(p_count - 1);
 	return p_settings;
@@ -1403,11 +1404,13 @@ static void add_decal_preview_surfaces(Node *p_copy) {
 		}
 		Ref<StandardMaterial3D> receiver;
 		receiver.instantiate();
-		receiver->set_albedo(Color(0.55, 0.54, 0.52));
+		const bool backdrop = decal->get_name() == SNAME("Splatter");
+		const bool floor = decal->get_name() == SNAME("Scorch") || (backdrop && Math::abs(decal->get_basis().get_column(1).y) > 0.5);
+		receiver->set_albedo(floor ? Color(0.12, 0.13, 0.14) : Color(0.55, 0.54, 0.52));
 		receiver->set_roughness(0.86);
 		Ref<PlaneMesh> plane;
 		plane.instantiate();
-		const real_t extent = MAX(decal->get_size().x, decal->get_size().z) * 2.4;
+		const real_t extent = MAX(decal->get_size().x, decal->get_size().z) * (floor || backdrop ? 16.0 : 2.4);
 		plane->set_size(Vector2(extent, extent));
 		plane->set_material(receiver);
 		MeshInstance3D *surface = memnew(MeshInstance3D);
@@ -3356,6 +3359,79 @@ void FPSStudioParticleEditorPlugin::_on_impact_table_path_selected(const String 
 	}
 }
 
+// Compose built-ins around their visible action. A casing is centimetres
+// across, while a tracer moves several metres in a single frame.
+struct ParticlePresetView {
+	double time = 0.0;
+	real_t height = 0.0;
+	Vector3 target;
+	Vector3 direction;
+	double hover_speed = 1.0;
+
+	real_t distance(Camera3D *p_camera) const {
+		return height * 0.5 / Math::tan(Math::deg_to_rad(p_camera->get_fov() * 0.5));
+	}
+};
+
+static ParticlePresetView get_preset_view(int p_preset) {
+	switch (p_preset) {
+		case FPSParticlePresets::PRESET_MUZZLE_FLASH:
+			return { 0.035, 1.0, Vector3(0.0, 0.0, -0.23), Vector3(1.0, 0.28, 0.22), 0.24 };
+		case FPSParticlePresets::PRESET_EXPLOSION:
+			return { 0.24, 4.1, Vector3(0.0, 0.93, 0.0), Vector3(0.44, 0.67, 1.0), 0.68 };
+		case FPSParticlePresets::PRESET_BLOOD_HIT:
+			return { 0.21, 1.1, Vector3(0.0, 0.0, 0.65), Vector3(0.13, 0.12, -1.0), 0.6 };
+		case FPSParticlePresets::PRESET_SMOKE_PLUME:
+			return { 3.8, 5.25, Vector3(0.0, 2.1, 0.0), Vector3(0.0, 0.19, 1.0) };
+		case FPSParticlePresets::PRESET_FIRE:
+			return { 1.21, 2.1, Vector3(0.0, 0.88, 0.0), Vector3(0.0, 0.18, 1.0) };
+		case FPSParticlePresets::PRESET_WATER_SPLASH:
+			return { 0.22, 1.65, Vector3(0.0, 0.38, 0.0), Vector3(0.0, 0.48, 1.0), 0.55 };
+		case FPSParticlePresets::PRESET_GLASS_SHATTER:
+			return { 0.13, 1.98, Vector3(0.0, 0.0, 0.27), Vector3(0.25, 0.13, -1.0), 0.44 };
+		case FPSParticlePresets::PRESET_ELECTRIC_SPARKS:
+			return { 0.065, 0.81, Vector3(0.0, -0.04, 0.0), Vector3(0.0, 0.18, 1.0) };
+		case FPSParticlePresets::PRESET_STEAM_LEAK:
+			return { 0.91, 3.8, Vector3(0.0, 0.18, 1.38), Vector3(1.0, 0.29, 0.26) };
+		case FPSParticlePresets::PRESET_SMOKE_GRENADE:
+			return { 3.8, 9.4, Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.31, 1.0) };
+		case FPSParticlePresets::PRESET_SIGNAL_FLARE:
+			return { 1.65, 2.9, Vector3(0.0, 0.85, 0.0), Vector3(0.35, 0.23, 1.0) };
+		case FPSParticlePresets::PRESET_DUST_LANDING:
+			return { 0.22, 1.83, Vector3(0.0, 0.16, 0.0), Vector3(0.0, 0.49, 1.0) };
+		case FPSParticlePresets::PRESET_AMBIENT_DUST:
+			return { 4.5, 2.9, Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.14, 1.0) };
+		case FPSParticlePresets::PRESET_BULLET_TRACER:
+			return { 0.02, 2.8, Vector3(0.0, 0.0, -5.0), Vector3(1.0, 0.4, 0.7), 0.03 };
+		case FPSParticlePresets::PRESET_SHELL_EJECT:
+			return { 0.054, 0.155, Vector3(0.08, 0.05, 0.0), Vector3(0.22, 0.38, 1.0), 0.12 };
+		case FPSParticlePresets::PRESET_ROCKET_TRAIL:
+			return { 1.35, 2.25, Vector3(0.0, 0.13, 0.65), Vector3(1.0, 0.33, 0.32) };
+		case FPSParticlePresets::PRESET_GIBS:
+			return { 0.175, 2.5, Vector3(0.0, 0.27, 0.0), Vector3(0.8, 0.82, 1.0), 0.47 };
+		case FPSParticlePresets::PRESET_ENERGY_BALL:
+			return { 0.26, 1.28, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.25, 1.0) };
+		case FPSParticlePresets::PRESET_ANTLION_BLOOD:
+			return { 0.22, 1.2, Vector3(0.0, 0.0, 0.65), Vector3(0.13, 0.12, -1.0), 0.6 };
+		case FPSParticlePresets::PRESET_SPARK_SHOWER:
+			return { 0.4, 1.8, Vector3(0.0, -0.64, 0.0), Vector3(0.0, 0.21, 1.0) };
+		case FPSParticlePresets::PRESET_WATER_EXPLOSION:
+			return { 0.58, 8.6, Vector3(0.0, 2.38, 0.0), Vector3(0.25, 0.28, 1.0) };
+		case FPSParticlePresets::PRESET_UNDERWATER_EXPLOSION:
+			return { 0.3, 4.0, Vector3(0.0, 0.56, 0.0), Vector3(0.4, 0.27, 1.0) };
+		case FPSParticlePresets::PRESET_TRACER_TRAIL:
+			return { 0.043, 9.0, Vector3(0.0, 0.0, -4.6), Vector3(1.0, 0.52, 0.7), 0.05 };
+		case FPSParticlePresets::PRESET_DEBRIS_TRAILS:
+			return { 0.31, 7.3, Vector3(0.0, 1.65, 0.0), Vector3(0.0, 0.39, 1.0), 0.55 };
+		case FPSParticlePresets::PRESET_MELEE_SWING:
+			return { 0.15, 1.72, Vector3(0.32, 0.05, -0.78), Vector3(0.15, 1.0, 0.35), 0.48 };
+		case FPSParticlePresets::PRESET_ENERGY_SWIRL:
+			return { 0.39, 1.72, Vector3(0.0, 0.66, 0.0), Vector3(0.4, 0.63, 1.0) };
+		default:
+			return {}; // Impacts use the decal's dimensions and local axes.
+	}
+}
+
 void FPSStudioParticleEditorPlugin::_create_preset_document(int p_preset) {
 	Vector<FPSParticlePresets::TextureRequest> textures;
 	ParticleEffect3D *effect = FPSParticlePresets::create_preset(p_preset, textures);
@@ -3365,6 +3441,16 @@ void FPSStudioParticleEditorPlugin::_create_preset_document(int p_preset) {
 	_apply_preset_textures(textures, true);
 	_apply_preset_sounds(effect, true);
 	_set_effect_document(effect, String(), true);
+	// Start at a useful angle. Frame Selection still fits the edited tracks.
+	const ParticlePresetView view = get_preset_view(p_preset);
+	if (preview_camera && view.height > 0.0) {
+		const Vector3 direction = view.direction.normalized();
+		preview_camera_target = view.target;
+		preview_camera_pitch = Math::asin(direction.y);
+		preview_camera_yaw = Math::atan2(direction.x, direction.z);
+		preview_camera_distance = MAX(real_t(0.2), view.distance(preview_camera) * real_t(1.25));
+		_update_preview_camera();
+	}
 }
 
 void FPSStudioParticleEditorPlugin::_apply_preset_sounds(Node *p_node, bool p_bake) {
@@ -3424,7 +3510,10 @@ bool FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParti
 				texture = ResourceLoader::load(path, "Texture2D");
 			}
 			if (texture.is_null()) {
-				Ref<Image> atlas = render_preset_texture_atlas(request.settings, MIN(request.resolution, request.columns > 1 ? 384 : 192), request.columns, request.sheet_duration);
+				// Keep enough detail per tile to read the thin tongues in Fire.
+				const int sheet_limit = request.settings.type == VFXTextureGenerator::TYPE_FIRE ? 768 : 384;
+				const int limit = request.columns > 1 ? sheet_limit : 192;
+				Ref<Image> atlas = render_preset_texture_atlas(request.settings, MIN(request.resolution, limit), request.columns, request.sheet_duration);
 				if (atlas.is_valid()) {
 					texture = ImageTexture::create_from_image(atlas);
 				}
@@ -3515,7 +3604,7 @@ static String get_effect_thumbnail_cache_path(const String &p_path) {
 // Preset thumbnails are cached on disk per project (presets reuse the
 // project's baked textures), keyed by the editor build so a new build with
 // changed presets renders them again once, in the background.
-static constexpr int PRESET_THUMBNAIL_VERSION = 3;
+static constexpr int PRESET_THUMBNAIL_VERSION = 4;
 
 static String get_preset_thumbnail_cache_path(int p_preset) {
 	const String build = String(GODOT_VERSION_HASH).left(12) + "_" + itos(PRESET_THUMBNAIL_VERSION);
@@ -3587,7 +3676,7 @@ static Camera3D *create_library_preview_world(Node3D *p_root) {
 // Frames a Library effect (already in the tree): the camera looks at where
 // its particles are; r_shot_time is a moment with most of it on screen and
 // r_play_length how long a looping hover preview plays before restarting.
-static void frame_library_effect(Node *p_effect, Camera3D *p_camera, double &r_shot_time, double &r_play_length) {
+static void frame_library_effect(Node *p_effect, Camera3D *p_camera, double &r_shot_time, double &r_play_length, int p_preset = -1) {
 	Vector<Node *> tracks;
 	collect_tracks(p_effect, tracks);
 	double duration = 0.1;
@@ -3634,6 +3723,15 @@ static void frame_library_effect(Node *p_effect, Camera3D *p_camera, double &r_s
 				has_bounds = true;
 			}
 		}
+	}
+	const ParticlePresetView view = get_preset_view(p_preset);
+	if (view.height > 0.0) {
+		p_camera->look_at_from_position(view.target + view.direction.normalized() * view.distance(p_camera), view.target);
+		r_shot_time = view.time;
+		// Fast projectiles leave the close-up well before their lifetime ends.
+		const double window = view.time * (view.hover_speed < 0.2 ? 2.0 : 4.0);
+		r_play_length = infinite ? 6.0 : CLAMP(MIN(particle_end, window) / view.hover_speed + 0.25, 0.8, 6.0);
+		return;
 	}
 	// Frame the mark instead of several metres of spark trajectories.
 	// Keep the burst in the hover animation, but capture the still once
@@ -3869,6 +3967,7 @@ static void set_preview_particles_preprocess(Node *p_node, double p_ratio);
 static void frame_preview_subject(Node *p_subject, Camera3D *p_camera, int p_kind, AABB &r_bounds, double &r_play_length, bool &r_has_particles);
 
 bool FPSStudioParticleEditorPlugin::_start_thumbnail_job(const ThumbnailJob &p_job) {
+	thumbnail_shot_time = -1.0;
 	if (p_job.preset < 0 && p_job.kind != ASSET_PREVIEW_NONE && p_job.kind != ASSET_PREVIEW_EFFECT) {
 		Node *subject = _instantiate_preview_subject(p_job.path, p_job.kind);
 		if (!subject) {
@@ -3893,12 +3992,8 @@ bool FPSStudioParticleEditorPlugin::_start_thumbnail_job(const ThumbnailJob &p_j
 	_ensure_thumbnail_viewport();
 	thumbnail_root->add_child(effect);
 	thumbnail_effect_id = effect->get_instance_id();
-	double time = 0.0;
 	double play_length = 0.0;
-	frame_library_effect(effect, thumbnail_camera, time, play_length);
-	if (ParticleEffect3D *particle_effect = Object::cast_to<ParticleEffect3D>(effect)) {
-		particle_effect->seek(time);
-	}
+	frame_library_effect(effect, thumbnail_camera, thumbnail_shot_time, play_length, p_job.preset);
 	thumbnail_viewport->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	return true;
 }
@@ -4003,11 +4098,19 @@ void FPSStudioParticleEditorPlugin::_process_library_hover(double p_delta) {
 	hover_elapsed += p_delta;
 	if (hover_shown_key.is_empty() && hover_elapsed >= delay) {
 		_show_hover_preview();
+		return;
 	}
 	if (hover_shown_key.is_empty()) {
 		return;
 	}
 	ParticleEffect3D *effect = Object::cast_to<ParticleEffect3D>(ObjectDB::get_instance(hover_preview_effect_id));
+	if (effect && hover_warmup_frames > 0) {
+		if (--hover_warmup_frames == 0) {
+			hover_preview_root->show();
+			effect->seek(0.0);
+		}
+		return;
+	}
 	hover_play_time += p_delta;
 	if (effect && hover_play_time >= hover_play_length) {
 		hover_play_time = 0.0;
@@ -4026,15 +4129,21 @@ void FPSStudioParticleEditorPlugin::_show_hover_preview() {
 	hover_preview_root->add_child(effect);
 	hover_preview_effect_id = effect->get_instance_id();
 	double shot_time = 0.0;
-	frame_library_effect(effect, hover_preview_camera, shot_time, hover_play_length);
+	const int preset_id = hover_key.begins_with("preset:") ? hover_key.get_slicec(':', 1).to_int() : -1;
+	frame_library_effect(effect, hover_preview_camera, shot_time, hover_play_length, preset_id);
 	hover_play_time = 0.0;
 	if (ParticleEffect3D *particle_effect = Object::cast_to<ParticleEffect3D>(effect)) {
-		particle_effect->seek(0.0);
+		if (preset_id >= 0) {
+			particle_effect->set_speed_scale(get_preset_view(preset_id).hover_speed);
+		}
+		// Starting before gradient textures are uploaded tints the whole
+		// first burst magenta, especially on slow-motion projectiles.
+		hover_preview_root->hide();
+		hover_warmup_frames = 2;
 	}
 	hover_preview_viewport->set_update_mode(SubViewport::UPDATE_ALWAYS);
-	const bool preset = hover_key.begins_with("preset:");
-	hover_preview_label->set_text(preset ? FPSParticlePresets::get_preset_name(hover_key.get_slicec(':', 1).to_int()) : hover_key.get_file().get_basename());
-	hover_preview_description->set_text(preset ? FPSParticlePresets::get_preset_description(hover_key.get_slicec(':', 1).to_int()) : hover_key);
+	hover_preview_label->set_text(preset_id >= 0 ? FPSParticlePresets::get_preset_name(preset_id) : hover_key.get_file().get_basename());
+	hover_preview_description->set_text(preset_id >= 0 ? FPSParticlePresets::get_preset_description(preset_id) : hover_key);
 	hover_preview_popup->reset_size(); // Fit the description's height.
 	hover_shown_key = hover_key;
 
@@ -4608,8 +4717,16 @@ void FPSStudioParticleEditorPlugin::_process_thumbnails() {
 	}
 	library_thumbnails_visible = library_visible;
 	if (thumbnail_frames >= 0) {
-		// A few rendered frames let the particles simulate up to the seek time.
-		if (++thumbnail_frames >= 4) {
+		// Give newly created materials and gradient textures time to upload.
+		// Hold the requested frame while the GPU processes the seek. Otherwise a
+		// 70 ms muzzle flash may be gone by the time the viewport is read back.
+		if (thumbnail_frames == 2 && thumbnail_shot_time >= 0.0) {
+			if (ParticleEffect3D *effect = Object::cast_to<ParticleEffect3D>(ObjectDB::get_instance(thumbnail_effect_id))) {
+				effect->seek(thumbnail_shot_time);
+				effect->set_speed_scale(0.0);
+			}
+		}
+		if (++thumbnail_frames >= (thumbnail_shot_time >= 0.0 ? 6 : 4)) {
 			_finish_thumbnail_job();
 		}
 		return;
