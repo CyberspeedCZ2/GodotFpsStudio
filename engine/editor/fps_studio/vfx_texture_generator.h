@@ -124,6 +124,8 @@ struct Settings {
 	// Tangent-space (+Y up) normals from the procedural shape. Alpha is
 	// identical to the colour pass. See has_height_normal().
 	bool output_normal = false;
+	bool output_emission = false;
+	float emission_threshold = 0.4f;
 	float normal_strength = 3.0f; // Same scale as the editor's "Normal strength" (0.5..10).
 };
 
@@ -139,6 +141,12 @@ void render_rows(const Settings &p_settings, int p_size, float *r_rgba, int p_ro
 
 // Same as render_rows, but writes 8-bit RGBA directly into r_rgba8
 // (p_size * p_size * 4 bytes). Supports sizes up to 4096.
-void render_rows_rgba8(const Settings &p_settings, int p_size, uint8_t *r_rgba8, int p_row_begin, int p_row_end);
+// Optional companion buffers receive color and emission while the main
+// buffer gets native normals (or the alpha source for fallback normals).
+struct CompanionMaps {
+	uint8_t *color = nullptr;
+	uint8_t *emission = nullptr;
+};
+void render_rows_rgba8(const Settings &p_settings, int p_size, uint8_t *r_rgba8, int p_row_begin, int p_row_end, CompanionMaps p_maps = {});
 
 } // namespace VFXTextureGenerator

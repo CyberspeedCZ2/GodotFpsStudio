@@ -147,7 +147,18 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	EditorSpinSlider *texture_generator_alpha_threshold = nullptr;
 	EditorSpinSlider *texture_generator_alpha_blur = nullptr;
 	CheckButton *texture_generator_alpha_preview = nullptr;
-	CheckButton *texture_generator_normal_map = nullptr;
+	enum TextureMap {
+		MAP_COLOR,
+		MAP_NORMAL,
+		MAP_EMISSION,
+		MAP_ALL,
+	};
+	OptionButton *texture_generator_maps = nullptr;
+	OptionButton *texture_generator_preview_map = nullptr;
+	EditorSpinSlider *texture_generator_emission_threshold = nullptr;
+	EditorSpinSlider *texture_generator_emission_energy = nullptr;
+	Control *texture_generator_emission_threshold_row = nullptr;
+	Control *texture_generator_emission_energy_row = nullptr;
 	EditorSpinSlider *texture_generator_normal_height_scale = nullptr;
 	Button *texture_generator_apply_button = nullptr;
 	int texture_generator_type = VFXTextureGenerator::TYPE_EXPLOSION;
@@ -189,8 +200,8 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	int64_t texture_preview_task = -1;
 	int texture_preview_playback_size = 192;
 	Ref<ImageTexture> texture_preview_texture;
-	Ref<Image> generated_texture_image;
-	Ref<Texture2D> generated_texture;
+	Ref<Image> generated_images[MAP_ALL];
+	Ref<Texture2D> generated_maps[MAP_ALL];
 	String generated_texture_path;
 	int generated_texture_frame_columns = 1;
 	int generated_texture_frame_rows = 1;
@@ -395,7 +406,9 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _on_texture_generator_type_selected();
 	void _select_texture_type(int p_type, bool p_reset_params);
 	void _rebuild_texture_param_controls();
-	bool _uses_generator_normal_map() const;
+	void _update_texture_map_controls();
+	void _on_texture_maps_selected(int p_index);
+	void _on_texture_preview_map_selected(int p_index);
 	VFXTextureGenerator::Settings _make_texture_settings(double p_time, double p_life, int p_quality) const;
 	void _on_texture_generator_resolution_selected(int p_index);
 	void _on_texture_generator_output_selected(int p_index);
@@ -538,8 +551,9 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _add_track_node(Node3D *p_track);
 	bool _can_drop_on_emitter_tree(const Point2 &p_point, const Variant &p_data) const;
 	void _drop_on_emitter_tree(const Point2 &p_point, const Variant &p_data);
+	static String _map_suffix(int p_channel);
 	String _get_auto_texture_path() const;
-	bool _save_texture_recipe(const String &p_path);
+	bool _save_texture_recipe(const String &p_path, int p_channel = -1);
 	bool _load_texture_recipe(const String &p_path, bool p_report_errors);
 	bool _export_generated_texture(const String &p_path);
 	static void _texture_preview_row_func(void *p_userdata, uint32_t p_row);

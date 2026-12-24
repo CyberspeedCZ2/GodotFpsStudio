@@ -681,11 +681,13 @@ void FPSParticleModuleStack::_build_event() {
 			{
 				Button *generate = memnew(Button);
 				generate->set_text(TTR("Generate Decal Texture..."));
-				generate->set_tooltip_text(TTR("Open the Texture Generator on the Decals category (bullet hole, scorch / burn mark, glass crack, splatter). Apply sets this decal's texture; with Normal Map enabled it sets the decal normal map."));
+				generate->set_tooltip_text(TTR("Open the Texture Generator on the Decals category (bullet hole, scorch / burn mark, glass crack, splatter). Choose color, normal, emission or all three maps to apply to the decal."));
 				generate->connect(SceneStringName(pressed), callable_mp(this, &FPSParticleModuleStack::_on_generate_texture_pressed));
 				module_contents[MODULE_EVENT]->add_child(generate);
 			}
 			_add_row(MODULE_EVENT, TARGET_NODE, "texture_normal", "texture_normal", TTR("Normal Map"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "texture_emission", "texture_emission", TTR("Emission Map"));
+			_add_row(MODULE_EVENT, TARGET_NODE, "emission_energy", "emission_energy", TTR("Emission Energy"));
 			_add_row(MODULE_EVENT, TARGET_NODE, "size", "size", TTR("Size"));
 			_add_row(MODULE_EVENT, TARGET_NODE, "modulate", "modulate", TTR("Tint"));
 			_add_row(MODULE_EVENT, TARGET_NODE, "albedo_mix", "albedo_mix", TTR("Albedo Mix"));
@@ -1075,12 +1077,15 @@ void FPSParticleModuleStack::_build() {
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "distance_fade_mode", "distance_fade_mode", TTR("Camera Fade"));
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "distance_fade_min_distance", "distance_fade_min_distance", TTR("Invisible at"), "distance_fade_mode", distance_fade_on);
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "distance_fade_max_distance", "distance_fade_max_distance", TTR("Fully Visible from"), "distance_fade_mode", distance_fade_on);
-	// Lit sprites: a normal map (Generate Texture > Export as Normal Map >
+	// Lit sprites: a normal map (Generate Texture > Maps > Normal >
 	// Apply) lets lights shade them from their side, Backlight lets light
 	// shine through from behind (smoke, steam, water spray).
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "normal_enabled", "normal_enabled", TTR("Normal Map"));
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "normal_texture", "normal_texture", TTR("Normal Texture"), "normal_enabled", enabled);
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "normal_scale", "normal_scale", TTR("Normal Strength"), "normal_enabled", enabled);
+	_add_row(MODULE_RENDER, TARGET_MATERIAL, "emission_enabled", "emission_enabled", TTR("Emission"));
+	_add_row(MODULE_RENDER, TARGET_MATERIAL, "emission_texture", "emission_texture", TTR("Emission Map"), "emission_enabled", enabled);
+	_add_row(MODULE_RENDER, TARGET_MATERIAL, "emission_energy_multiplier", "emission_energy_multiplier", TTR("Emission Energy"), "emission_enabled", enabled);
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "backlight_enabled", "backlight_enabled", TTR("Backlight"));
 	_add_row(MODULE_RENDER, TARGET_MATERIAL, "backlight", "backlight", TTR("Backlight Color"), "backlight_enabled", enabled);
 	_add_row(MODULE_RENDER, TARGET_NODE, "draw_pass_1", "mesh", TTR("Mesh"));

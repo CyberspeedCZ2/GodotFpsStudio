@@ -1759,6 +1759,9 @@ void fragment() {)";
 			code += "	NORMAL_MAP = triplanar_texture(texture_normal, uv1_power_normal, uv1_triplanar_pos).rgb;\n";
 		} else {
 			code += "	NORMAL_MAP = texture(texture_normal, base_uv).rgb;\n";
+			if (animation_enabled && flags[FLAG_PARTICLES_ANIM_BLEND]) {
+				code += "	NORMAL_MAP = mix(NORMAL_MAP, texture(texture_normal, particles_anim_uv_next).rgb, particles_anim_mix);\n";
+			}
 		}
 		code += "	NORMAL_MAP_DEPTH = normal_scale;\n";
 	}
@@ -1789,6 +1792,9 @@ void fragment() {)";
 				code += "	vec3 emission_tex = triplanar_texture(texture_emission, uv1_power_normal, uv1_triplanar_pos).rgb;\n";
 			} else {
 				code += "	vec3 emission_tex = texture(texture_emission, base_uv).rgb;\n";
+				if (animation_enabled && flags[FLAG_PARTICLES_ANIM_BLEND]) {
+					code += "	emission_tex = mix(emission_tex, texture(texture_emission, particles_anim_uv_next).rgb, particles_anim_mix);\n";
+				}
 			}
 		}
 

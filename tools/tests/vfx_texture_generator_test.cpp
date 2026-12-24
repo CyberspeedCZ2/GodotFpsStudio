@@ -47,11 +47,40 @@ static void check_type(const TypeInfo &p_type) {
 			assert(last[i] == 0);
 		}
 	}
-	if (!has_height_normal(settings.type)) {
+	Settings glow = settings;
+	glow.output_emission = true;
+	const Pixels emission = render(glow, size, size);
+	if (settings.type == TYPE_FIRE || settings.type == TYPE_EXPLOSION || settings.type == TYPE_EXPLOSION_RING) {
+		assert(color != emission);
+		bool lit = false;
+		for (size_t i = 0; i < emission.size(); i += 4) {
+			lit |= emission[i] > 0;
+		}
+		assert(lit);
+		if (settings.type != TYPE_FIRE) {
+			glow.params[find_param(&p_type, "temperature")] = 0.0f;
+			const Pixels cold = render(glow, size, size);
+			for (size_t i = 0; i < cold.size(); i += 4) {
+				assert(cold[i] == 0 && cold[i + 1] == 0 && cold[i + 2] == 0);
+			}
+		}
+	}
+	settings.output_normal = has_height_normal(settings.type);
+	const Pixels normal = render(settings, size, size);
+	Pixels batch_color(color.size()), batch_normal(color.size()), batch_emission(color.size());
+	CompanionMaps maps = { batch_color.data(), batch_emission.data() };
+	for (int y = 0; y < size; y += 8) {
+		render_rows_rgba8(settings, size, batch_normal.data(), y, std::min(y + 8, size), maps);
+	}
+	assert(batch_color == color);
+	assert(batch_emission == emission);
+	assert(batch_normal == normal);
+	for (size_t i = 3; i < color.size(); i += 4) {
+		assert(color[i] == emission[i] && color[i] == normal[i]);
+	}
+	if (!settings.output_normal) {
 		return;
 	}
-	settings.output_normal = true;
-	const Pixels normal = render(settings, size, size);
 	assert(normal == render(settings, size, 8));
 	std::vector<float> samples(size * size * 4);
 	render_rows(settings, size, samples.data(), 0, size);

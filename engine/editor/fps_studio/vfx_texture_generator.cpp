@@ -841,6 +841,14 @@ void setup_frame(FrameContext &c, const Settings &s) {
 
 /* Volumetric media ------------------------------------------------------- */
 
+// Additional outputs of the same sample. Keep scene lighting separate
+// from self-emission and defer normal encoding until color has been read.
+struct SurfaceSample {
+	float height = 0.0f;
+	V3 normal = V3(0.5f, 0.5f, 1.0f);
+	V3 emission;
+};
+
 struct MediumSample {
 	float density = 0.0f;
 	float heat = 0.0f; // 0..1 temperature (emission).
@@ -1197,7 +1205,7 @@ MediumSample sample_smoke(const SmokeShape &sm, const V3 &p, bool p_cheap) {
 
 // Ray marches a medium through the pixel (orthographic, viewer at +Z).
 template <typename SampleFunc>
-void march_medium(float *r_px, float x, float y, float bound, int steps, const FrameContext &c, SampleFunc sample, bool emissive, float shadow_strength, float ambient, float sigma_scale, const V3 &shadow_color, const V3 &lit_color) {
+void march_medium(float *r_px, SurfaceSample &r_surface, float x, float y, float bound, int steps, const FrameContext &c, SampleFunc sample, bool emissive, float shadow_strength, float ambient, float sigma_scale, const V3 &shadow_color, const V3 &lit_color) {
 	const float r2 = x * x + y * y;
 	if (r2 >= bound * bound) {
 		r_px[0] = r_px[1] = r_px[2] = r_px[3] = 0.0f;
@@ -1239,7 +1247,9 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 			const float h = m.heat;
 			const float h2 = h * h;
 			const V3 e = heat_ramp(h, c.color_a, c.color_b) * (h * 1.2f + h2 * h2 * 4.0f);
-			contribution += e * (1.0f - step_t) * (1.0f - m.soot * 0.7f);
+			const V3 emitted = e * (1.0f - step_t) * (1.0f - m.soot * 0.7f);
+			r_surface.emission += emitted * transmittance;
+			contribution += emitted;
 		}
 		// Visibility-weighted depth retains relief even at saturated opacity.
 		depth += p.z * transmittance * (1.0f - step_t);
@@ -1284,21 +1294,21 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 	}
 	write_pixel(r_px, radiance, 1.0f - transmittance, *c.s);
 	if (c.s->output_normal) {
-		r_px[0] = depth + 0.06f * r_px[3]; // Temporary height for the row filter.
+		r_surface.height = depth + 0.06f * r_px[3];
 	}
 }
 
-void render_explosion(const FrameContext &c, float x, float y, float *r_px, bool p_ring) {
+void render_explosion(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface, bool p_ring) {
 	const ExplosionShape e = make_explosion_shape(c, p_ring);
 	const int steps = c.s->quality > 0 ? 96 : 48;
 	// Smoke is lit mostly by the fire inside it, so its lit colour is warm.
 	const V3 smoke_dark = mix3(V3(0.15f, 0.145f, 0.14f), V3(0.015f, 0.012f, 0.011f), saturate(e.fire));
 	// Once the fire cools down the smoke is lit by the neutral key light instead.
 	const V3 smoke_lit = mix3(V3(0.68f, 0.66f, 0.64f), c.color_a * 0.22f + V3(0.03f, 0.03f, 0.03f), saturate(e.fire));
-	march_medium(r_px, x, y, explosion_bound(e) + e.rise, steps, c, [&](const V3 &p, bool cheap) { return sample_explosion(e, p, cheap); }, true, 1.0f, 0.3f, 22.0f, smoke_dark, smoke_lit);
+	march_medium(r_px, r_surface, x, y, explosion_bound(e) + e.rise, steps, c, [&](const V3 &p, bool cheap) { return sample_explosion(e, p, cheap); }, true, 1.0f, 0.3f, 22.0f, smoke_dark, smoke_lit);
 }
 
-void render_fire(const FrameContext &c, float x, float y, float *r_px) {
+void render_fire(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface) {
 	const FireShape f = make_fire_shape(c);
 	const float half_w = f.width * 1.6f + 0.1f;
 	if (std::fabs(x) > half_w + 0.3f) {
@@ -1321,6 +1331,7 @@ void render_fire(const FrameContext &c, float x, float y, float *r_px) {
 			const float h = m.heat;
 			const V3 e = heat_ramp(h, c.color_a, c.color_b) * ((h * h * h * 2.2f + h * 0.5f + 0.06f) * f.intensity * m.density * (1.0f - m.soot));
 			depth += z * transmittance * (1.0f - step_t);
+			r_surface.emission += e * (dt * 7.0f * transmittance);
 			radiance += (e * dt * 7.0f + soot_color * (1.0f - step_t)) * transmittance;
 			transmittance *= step_t;
 		}
@@ -1330,16 +1341,16 @@ void render_fire(const FrameContext &c, float x, float y, float *r_px) {
 	if (c.s->output_normal) {
 		// Temporary height for the row filter. Flame has low absorption,
 		// so the emissive envelope contributes to its apparent thickness.
-		r_px[0] = depth + 0.23f * r_px[3];
+		r_surface.height = depth + 0.23f * r_px[3];
 	}
 }
 
-void render_smoke(const FrameContext &c, float x, float y, float *r_px, bool p_cloud) {
+void render_smoke(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface, bool p_cloud) {
 	const SmokeShape sm = make_smoke_shape(c, p_cloud);
 	const int steps = c.s->quality > 0 ? 80 : 40;
 	const float shadow = p_cloud ? param(c, 6) : param(c, 7);
 	const float ambient = p_cloud ? param(c, 7) : param(c, 8);
-	march_medium(r_px, x, y, smoke_bound(sm) + (p_cloud ? 0.25f : 0.0f), steps, c, [&](const V3 &p, bool cheap) { return sample_smoke(sm, p, cheap); }, false, shadow * (p_cloud ? 0.55f : 0.9f), ambient, 28.0f, c.color_a, c.color_b);
+	march_medium(r_px, r_surface, x, y, smoke_bound(sm) + (p_cloud ? 0.25f : 0.0f), steps, c, [&](const V3 &p, bool cheap) { return sample_smoke(sm, p, cheap); }, false, shadow * (p_cloud ? 0.55f : 0.9f), ambient, 28.0f, c.color_a, c.color_b);
 }
 
 /* 2D emissive types ------------------------------------------------------ */
@@ -1628,7 +1639,7 @@ void render_2d(const FrameContext &c, float x, float y, float *r_px) {
 }
 
 
-void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
+void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px, SurfaceSample &r_surface) {
 	const Settings &s = *c.s;
 	const float base_radius = param(c, 0);
 	const float softness = param(c, 1);
@@ -1650,7 +1661,7 @@ void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
 	const float density = base_density * mixf(1.0f, 0.4f, life * life);
 	const float r = len2(x, y) / radius;
 	if (r >= 1.0f) {
-		write_flat(r_px, s.output_normal ? V3(0.5f, 0.5f, 1.0f) : c.color_b, 0.0f, s);
+		write_flat(r_px, c.color_b, 0.0f, s);
 		return;
 	}
 	const int octaves = s.quality > 0 ? 5 : 3;
@@ -1709,8 +1720,7 @@ void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
 		const float a = s.rotation_degrees * PI / 180.0f;
 		const float k = s.normal_strength / 3.0f * smoothstepf(0.0f, 0.08f, alpha);
 		const V3 normal = normalize3(V3((sx * std::cos(a) - sy * std::sin(a)) * k, (sx * std::sin(a) + sy * std::cos(a)) * k, nz));
-		write_flat(r_px, normal * 0.5f + V3(0.5f, 0.5f, 0.5f), alpha, s);
-		return;
+		r_surface.normal = normal * 0.5f + V3(0.5f, 0.5f, 0.5f);
 	}
 	const V3 normal = normalize3(V3(nx, ny, nz));
 	const V3 light = normalize3(V3(std::cos(light_angle), std::sin(light_angle), 0.8f));
@@ -2594,13 +2604,13 @@ bool is_decal_type(int p_type) {
 }
 
 // Renders one sample at texture coordinates (u, v) in 0..1, v down.
-void render_uv(const FrameContext &c, float u, float v, float *r_out) {
+void render_uv(const FrameContext &c, float u, float v, float *r_out, SurfaceSample &r_surface) {
 	const Settings &s = *c.s;
 	if (c.info && c.info->supports_tiling) {
 		render_pattern(c, u, v, r_out);
 		if (s.output_normal) {
 			// Opaque patterns have no relief in alpha. Use their luminance.
-			r_out[0] = 0.06f * (r_out[0] * 0.2126f + r_out[1] * 0.7152f + r_out[2] * 0.0722f);
+			r_surface.height = 0.06f * (r_out[0] * 0.2126f + r_out[1] * 0.7152f + r_out[2] * 0.0722f);
 		}
 		return;
 	}
@@ -2625,22 +2635,22 @@ void render_uv(const FrameContext &c, float u, float v, float *r_out) {
 	}
 	switch (s.type) {
 		case TYPE_EXPLOSION:
-			render_explosion(c, x, y, r_out, false);
+			render_explosion(c, x, y, r_out, r_surface, false);
 			break;
 		case TYPE_EXPLOSION_RING:
-			render_explosion(c, x, y, r_out, true);
+			render_explosion(c, x, y, r_out, r_surface, true);
 			break;
 		case TYPE_FIRE:
-			render_fire(c, x, y, r_out);
+			render_fire(c, x, y, r_out, r_surface);
 			break;
 		case TYPE_SMOKE:
-			render_smoke(c, x, y, r_out, false);
+			render_smoke(c, x, y, r_out, r_surface, false);
 			break;
 		case TYPE_CLOUD:
-			render_smoke(c, x, y, r_out, true);
+			render_smoke(c, x, y, r_out, r_surface, true);
 			break;
 		case TYPE_SOFT_SMOKE:
-			render_soft_smoke(c, x, y, r_out);
+			render_soft_smoke(c, x, y, r_out, r_surface);
 			break;
 		case TYPE_DEBRIS:
 			render_debris(c, x, y, r_out);
@@ -2669,31 +2679,90 @@ void render_uv(const FrameContext &c, float u, float v, float *r_out) {
 	}
 }
 
-void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out) {
+inline uint8_t to_byte(float v) {
+	return uint8_t(saturate(v) * 255.0f + 0.5f);
+}
+
+inline void store_pixel(uint8_t *dst, const V3 &rgb, float alpha) {
+	dst[0] = to_byte(rgb.x);
+	dst[1] = to_byte(rgb.y);
+	dst[2] = to_byte(rgb.z);
+	dst[3] = to_byte(alpha);
+}
+
+V3 emission_color(const Settings &s, const SurfaceSample &surface, const V3 &color, float alpha) {
+	if (alpha <= 0.0f) {
+		return V3();
+	}
+	V3 rgb = color;
+	float peak = maxf(rgb.x, maxf(rgb.y, rgb.z)) * alpha;
+	if (s.type == TYPE_FIRE || s.type == TYPE_EXPLOSION || s.type == TYPE_EXPLOSION_RING) {
+		// Tone map only the visible thermal contribution. Even brightly
+		// lit smoke is black here once the flame has cooled.
+		const V3 e = surface.emission * s.exposure;
+		rgb = V3(tonemap(e.x), tonemap(e.y), tonemap(e.z));
+		peak = maxf(rgb.x, maxf(rgb.y, rgb.z));
+		const float coverage = maxf(peak, alpha / maxf(s.opacity, 1e-5f));
+		rgb = rgb * (1.0f / maxf(coverage, 1e-5f));
+	}
+	const float threshold = clampf(s.emission_threshold, 0.0f, 0.99f);
+	return rgb * smoothstepf(threshold, minf(threshold + 0.4f, 1.0f), peak);
+}
+
+void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out, CompanionMaps maps) {
 	const float u = (float(px) + 0.5f) / float(size);
 	const float v = (float(py) + 0.5f) / float(size);
-	if (!c.s->output_normal || !is_decal_type(c.s->type)) {
-		render_uv(c, u, v, r_out);
-		if (c.info && c.info->volumetric) {
-			// A rotating or oversized volume must never reveal the quad.
-			const float margin = minf(minf(u, v), minf(1.0f - u, 1.0f - v));
-			r_out[3] *= smoothstepf(0.5f / size, 0.5f / size + 0.055f, margin);
+	SurfaceSample surface;
+	render_uv(c, u, v, r_out, surface);
+	if (c.info && c.info->volumetric) {
+		// A rotating or oversized volume must never reveal the quad.
+		const float margin = minf(minf(u, v), minf(1.0f - u, 1.0f - v));
+		r_out[3] *= smoothstepf(0.5f / size, 0.5f / size + 0.055f, margin);
+	}
+	const float alpha = r_out[3];
+	const size_t index = (size_t(py) * size + px) * 4;
+	const V3 color = to_v3(r_out);
+	if (maps.color) {
+		store_pixel(maps.color + index, color, alpha);
+	}
+	if (maps.emission || c.s->output_emission) {
+		const V3 emission = emission_color(*c.s, surface, color, alpha);
+		if (maps.emission) {
+			store_pixel(maps.emission + index, emission, alpha);
 		}
+		if (c.s->output_emission) {
+			r_out[0] = emission.x;
+			r_out[1] = emission.y;
+			r_out[2] = emission.z;
+		}
+	}
+	if (!c.s->output_normal) {
+		return;
+	}
+	if (c.info && (c.info->volumetric || c.info->supports_tiling)) {
+		r_out[0] = surface.height;
+		return;
+	}
+	if (c.s->type == TYPE_SOFT_SMOKE) {
+		r_out[0] = surface.normal.x;
+		r_out[1] = surface.normal.y;
+		r_out[2] = surface.normal.z;
+		return;
+	}
+	if (!is_decal_type(c.s->type)) {
 		return;
 	}
 	// Normal map from the decal height field: central differences over one
 	// pixel, scaled so the strength looks the same at every resolution.
 	float sample[4];
 	const float step = 1.0f / float(size);
-	render_uv(c, u, v, r_out);
-	const float alpha = r_out[3];
-	render_uv(c, u - step, v, sample);
+	render_uv(c, u - step, v, sample, surface);
 	const float h_left = t_decal_height;
-	render_uv(c, u + step, v, sample);
+	render_uv(c, u + step, v, sample, surface);
 	const float h_right = t_decal_height;
-	render_uv(c, u, v - step, sample);
+	render_uv(c, u, v - step, sample, surface);
 	const float h_up = t_decal_height;
-	render_uv(c, u, v + step, sample);
+	render_uv(c, u, v + step, sample, surface);
 	const float h_down = t_decal_height;
 	const float k = c.s->normal_strength * float(size) / 512.0f;
 	V3 n(-(h_right - h_left) * k, (h_down - h_up) * k, 1.0f);
@@ -2707,7 +2776,7 @@ void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out)
 // Keep three depth rows per worker. Only the two halo rows overlap between
 // batches, so a normal map costs about one march per pixel instead of five.
 template <typename WriteRow>
-void render_batch(const Settings &s, int size, int begin, int end, WriteRow write_row) {
+void render_batch(const Settings &s, int size, int begin, int end, CompanionMaps maps, WriteRow write_row) {
 	static thread_local FrameContext context;
 	setup_frame(context, s);
 	const bool filter = s.output_normal && context.info && (context.info->volumetric || context.info->supports_tiling);
@@ -2718,8 +2787,10 @@ void render_batch(const Settings &s, int size, int begin, int end, WriteRow writ
 		scratch.resize(needed);
 	}
 	auto fill = [&](int y, float *row) {
+		// Never write a neighbouring worker's halo to the companion maps.
+		const CompanionMaps outputs = y >= begin && y < end ? maps : CompanionMaps();
 		for (int x = 0; x < size; x++) {
-			render_pixel(context, x, y, size, row + x * 4);
+			render_pixel(context, x, y, size, row + x * 4, outputs);
 		}
 	};
 	if (!filter) {
@@ -2820,20 +2891,19 @@ void render_rows(const Settings &p_settings, int p_size, float *r_rgba, int p_ro
 	if (p_size <= 0 || !r_rgba || p_row_begin < 0 || p_row_end > p_size || p_row_begin >= p_row_end) {
 		return;
 	}
-	render_batch(p_settings, p_size, p_row_begin, p_row_end, [&](int py, const float *row) {
+	render_batch(p_settings, p_size, p_row_begin, p_row_end, {}, [&](int py, const float *row) {
 		std::memcpy(r_rgba + size_t(py) * p_size * 4, row, sizeof(float) * p_size * 4);
 	});
 }
 
-void render_rows_rgba8(const Settings &p_settings, int p_size, uint8_t *r_rgba8, int p_row_begin, int p_row_end) {
+void render_rows_rgba8(const Settings &p_settings, int p_size, uint8_t *r_rgba8, int p_row_begin, int p_row_end, CompanionMaps p_maps) {
 	if (p_size <= 0 || p_size > 4096 || !r_rgba8 || p_row_begin < 0 || p_row_end > p_size || p_row_begin >= p_row_end) {
 		return;
 	}
-	render_batch(p_settings, p_size, p_row_begin, p_row_end, [&](int py, const float *row) {
+	render_batch(p_settings, p_size, p_row_begin, p_row_end, p_maps, [&](int py, const float *row) {
 		uint8_t *out = r_rgba8 + size_t(py) * size_t(p_size) * 4;
 		for (int i = 0; i < p_size * 4; i++) {
-			const float v = row[i] * 255.0f + 0.5f;
-			out[i] = uint8_t(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
+			out[i] = to_byte(row[i]);
 		}
 	});
 }
