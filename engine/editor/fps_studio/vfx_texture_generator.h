@@ -70,6 +70,17 @@ enum TypeID {
 	TYPE_UNDERWATER_BUBBLE = 27,
 };
 
+// The first three IDs are stored in older Bullet Hole recipes.
+enum ImpactSurface {
+	SURFACE_CONCRETE,
+	SURFACE_METAL,
+	SURFACE_WOOD,
+	SURFACE_BRICK,
+	SURFACE_PLASTER,
+	SURFACE_STONE,
+	SURFACE_COUNT,
+};
+
 static constexpr int MAX_PARAMS = 10;
 
 struct ParamInfo {
@@ -128,6 +139,10 @@ struct Settings {
 	float emission_threshold = 0.4f;
 	float normal_strength = 3.0f; // Same scale as the editor's "Normal strength" (0.5..10).
 };
+
+const char *get_impact_surface_name(int p_surface);
+// Load a matched palette, fracture pattern and depth for a bullet hole.
+void apply_impact_surface(Settings &r_settings, int p_surface);
 
 // True for types with native normals rather than an alpha-only fallback.
 bool has_height_normal(int p_type);

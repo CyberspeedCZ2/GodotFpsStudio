@@ -127,7 +127,50 @@ static void check_variants(int p_type, int p_columns, int p_rows) {
 	assert(int(unique.size()) == count);
 }
 
+static void check_impact_surfaces() {
+	constexpr int size = 128;
+	const TypeInfo *info = get_type_info(TYPE_BULLET_HOLE);
+	const int cracks = find_param(info, "cracks");
+	const int depth = find_param(info, "depth");
+	const int angle = find_param(info, "obliquity");
+	assert(cracks >= 0 && depth >= 0 && angle >= 0);
+	std::set<Pixels> looks;
+	for (int surface = 0; surface < SURFACE_COUNT; surface++) {
+		Settings settings;
+		apply_impact_surface(settings, surface);
+		assert(settings.params[find_param(info, "surface")] == surface);
+		assert(settings.params[cracks] == 0.0f);
+		const Pixels color = render(settings, size, size);
+		assert(looks.insert(color).second);
+		assert(color[(size / 2 * size + size / 2) * 4 + 3] == 255);
+		Settings changed = settings;
+		changed.seed++;
+		assert(color != render(changed, size, 8));
+		changed = settings;
+		changed.params[cracks] = 9;
+		assert(color != render(changed, size, 8));
+		changed.params[angle] = 1.0f;
+		changed.rotation_degrees = 43;
+		const Pixels rotated = render(changed, size, 8);
+		for (int i = 0; i < size * size; ++i) {
+			if (i % size == 0 || i % size == size - 1 || i < size || i >= size * (size - 1)) {
+				assert(rotated[4 * i + 3] == 0);
+			}
+		}
+		settings.output_normal = true;
+		const Pixels normal = render(settings, size, 8);
+		settings.params[depth] = 0;
+		const Pixels flat = render(settings, size, size);
+		assert(normal != flat);
+		for (int i = 0; i < size * size * 4; i += 4) {
+			assert(normal[i + 3] == color[i + 3]);
+			assert(flat[i] == 128 && flat[i + 1] == 128 && flat[i + 2] == 255);
+		}
+	}
+}
+
 int main() {
+	check_impact_surfaces();
 	for (int i = 0; i < get_type_count(); ++i) {
 		const TypeInfo &type = *get_type_info_by_index(i);
 		std::printf("Checking %s\n", type.name);

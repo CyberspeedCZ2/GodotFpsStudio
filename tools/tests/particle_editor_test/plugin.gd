@@ -7,7 +7,7 @@ extends EditorPlugin
 
 const OUT := "res://_particle_editor_test/"
 # FPSParticlePresets::PRESET_MAX in engine/editor/fps_studio/particle_presets.h.
-const PRESET_COUNT := 29
+const PRESET_COUNT := 32
 # Trail3D presets (PRESET_TRACER_TRAIL...PRESET_ENERGY_SWIRL) and the Add menu id of a Trail track.
 const TRAIL_PRESETS := [25, 26, 27, 28]
 const ADD_TRAIL_ID := 209
@@ -100,6 +100,28 @@ func _run() -> void:
 		if plugin.bake_preset_scene(preset, path) == OK:
 			baked.append(path)
 	check(baked.size() == PRESET_COUNT, "all presets bake (%d)" % baked.size())
+	var materials := ["concrete", "metal", "wood", "brick", "plaster", "stone"]
+	var table_path := OUT + "impacts_%d.tres" % Time.get_ticks_usec()
+	var result = plugin.bake_impact_table(table_path, false)
+	check(result == OK, "bake impact table")
+	if result == OK:
+		check(plugin.bake_impact_table(table_path, false) == ERR_ALREADY_EXISTS, "protect existing impact scenes")
+		var impacts := load(table_path) as ParticleImpactTable
+		check(impacts != null and impacts.effects.size() == materials.size(), "load six material presets")
+		if impacts:
+			check(impacts.get_effect("unknown") == impacts.get_effect("concrete"), "concrete fallback")
+			for key in materials:
+				var selected := impacts.get_effect(key.to_upper())
+				check(selected != null and selected.resource_path.ends_with("/" + key + ".tscn"), "route impact " + key)
+				if selected:
+					var root = selected.instantiate()
+					var hole := root.get_node_or_null("BulletHole") as Decal
+					check(hole != null and hole.texture_albedo != null and hole.texture_normal != null and hole.texture_emission == null, key + " has color and normal only")
+					if hole and hole.texture_normal:
+						var cfg := ConfigFile.new()
+						check(cfg.load(hole.texture_normal.resource_path + ".import") == OK and cfg.get_value("params", "compress/normal_map") == 1, key + " linear normal import")
+						check(cfg.load(hole.texture_albedo.resource_path.get_basename() + ".vfx.cfg") == OK and cfg.get_value("params", "cracks") == 0, key + " starts without radial cracks")
+					root.free()
 	for path in baked:
 		var scene: PackedScene = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 		var instance = scene.instantiate() if scene else null

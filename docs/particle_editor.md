@@ -104,6 +104,8 @@ Emitor bez particle materiálu nabídne v modulu Render **Create Particle Materi
 
 Automatické uložení vytvoří vedle efektu ve složce `textures/` trojici `<efekt>_<emitor>.png`, `<efekt>_<emitor>_normal.png` a `<efekt>_<emitor>_emission.png`. Každá mapa má vlastní recept `.vfx.cfg`. U neuloženého efektu najdeš soubory v `res://vfx_textures/`. Další sada dostane volný název s číslem, například `_2`. Jedno **Undo** obnoví předchozí přiřazení i nastavení materiálu. PNG a recepty zůstanou na disku.
 
+Pro povrchy bez vlastního světla je k dispozici **Color + Normal**. Generátor vytvoří barevnou a normálovou mapu ze stejného vzorku a přiřadí je společně přes **Apply Color + Normal**. U Bullet Hole na stopě Decal se tím zároveň odstraní případná původní emisivní mapa.
+
 Můžeš také vybrat jen **Color**, **Normal** nebo **Emission** a použít **Apply to Emitter**. Samostatná normálová nebo emisivní mapa vyžaduje na emitoru barevnou texturu se stejným dělením. Při změně dělení samotné barevné textury se neodpovídající mapy vypnou. Export jednoho snímku pozastaví přehrávání na zvoleném čase. Při samostatném exportu můžeš přepsat starší soubor stejného kanálu. Undo obsah přepsaných souborů neobnovuje.
 
 Rychlost animace sprite sheetu odpovídá tomu, jak Godot počítá snímky (`anim_speed` 1 přehraje celý sheet jednou za život částice): sheet s životním cyklem (exploze) se přehraje jednou za život, běžné smyčky ve své délce **Duration**. Změna **Frame rate** přepočítá délku podle počtu snímků a naopak. U starších receptů má přednost uložená délka. U **Debris Chunk** a **Underwater Bubble** dostane každá částice jeden náhodně zvolený snímek, který si ponechá po celý život.
@@ -178,7 +180,7 @@ Dosah Damage (červeně) a Camera Shake (modře) je vidět jako kruhy: vnitřní
 
 Otřes kamery funguje v náhledu i ve hře bez úprav herního kódu. Engine ho přidává ke kameře jako samostatný posun pohledu (`Camera3D.add_shake_offset`), takže nepřepisuje rotaci, kterou nastavuje skript hráče, a sčítá se s pohupováním hlavy nebo zpětným rázem. **Strength** je 0–1 (trauma), plnou sílu má kamera do **Full Strength Radius**, k **Fade Out Radius** plynule slábne. Pokud efekt startuje současně s levelem a kamera ještě není aktivní, otřes na ni až 0,5 s počká. Signál `shake_started(intensity)` lze napojit na další odezvu ve hře (vibrace ovladače).
 
-Události mají v zásobníku vlastní kartu (čas, délka a vlastnosti) a v časové ose žlutou stopu. Světla a decaly efekt animuje přes intenzitu a průhlednost, takže viditelnost dál slouží jako přepínač ztlumení. Presety Explosion, Muzzle Flash a Impact Sparks obsahují záblesk světla, Explosion i otřes kamery a Fire trvalé mihotavé světlo.
+Události mají v zásobníku vlastní kartu (čas, délka a vlastnosti) a v časové ose žlutou stopu. Světla a decaly efekt animuje přes intenzitu a průhlednost, takže viditelnost dál slouží jako přepínač ztlumení. Presety Explosion, Muzzle Flash a Bullet Impact (Metal) obsahují záblesk světla, Explosion i otřes kamery a Fire trvalé mihotavé světlo.
 
 Načasování se ukládá jako metadata emitoru (`particle_effect_delay`, `particle_effect_duration`).
 
@@ -190,9 +192,12 @@ Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, 
 | --- | --- | --- |
 | Weapons | Muzzle Flash | záblesk, plamenné jazyky, jiskry a kouř (směr −Z) |
 | Weapons | Bullet Tracer | jeden rychlý zářící pruh podél −Z (spawn u ústí hlavně) |
-| Impacts | Bullet Impact (Dust) | prachový obláček, úlomky a jiskry s kolizí, decal díry v betonu (normála +Y) |
-| Impacts | Bullet Impact (Wood) | hnědý prach, třísky s kolizí a decal díry ve dřevě (normála +Y) |
-| Impacts | Impact Sparks (Metal) | jiskry s kolizí, krátká záře a decal díry v kovu (normála +Y) |
+| Impacts | Bullet Impact (Concrete) | šedý prach, odštípnutý beton a drobné odrážející se úlomky |
+| Impacts | Bullet Impact (Metal) | krátká sprška jisker a promáčknutý kov s odkrytým lemem |
+| Impacts | Bullet Impact (Wood) | rozštěpená vlákna, prach a rotující třísky |
+| Impacts | Bullet Impact (Brick) | terakotový prach, rozdrobený okraj a větší úlomky |
+| Impacts | Bullet Impact (Plaster) | odloupnutá omítka, jemný světlý prach a drobná drť |
+| Impacts | Bullet Impact (Stone) | kompaktní kamenný kráter, málo prachu, krátké jiskry |
 | Impacts | Blood Hit | krvavá mlha, kapky (směr +Z) a krvavý decal na zdi za zásahem (do 2 m) |
 | Impacts | Glass Shatter | střepy, které se točí a odrážejí od podlahy (kolize), záblesky, zvuk; tabule čelem k +Z |
 | Impacts | Water Splash | sloupec kapek, mlha a plochý kruh na hladině (+Y), zvuk |
@@ -214,11 +219,18 @@ Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, 
 
 Preset Rocket Trail má navíc stopu **ExhaustRibbon** (horký pás výfuku za raketou).
 
+### Zásahy do povrchů
+
+- **Celý efekt** vyber v **Library → Impacts → Bullet Impact** podle materiálu. Každý ze šesti presetů obsahuje vlastní částice a dvojici map 512 × 512 px. Náhled knihovny ukáže místo zásahu po odeznění záblesku. Pomocná plocha pod decalem existuje pouze v náhledu.
+- **Samotnou díru** změníš na stopě **Decal → Bullet Hole Surface...**. Vyber materiál, zkontroluj náhled a stiskni **Apply Color + Normal**. U prázdného decalu s výchozí velikostí se šířka upraví na 10,5 cm pro kov a 15 cm pro ostatní povrchy. Vlastní velikost zůstane zachovaná. Změnu vrátíš jedním Undo. Prach a úlomky ostatních stop se tím nemění.
+- **Generate Decal Texture...** znovu otevře uložený recept. V **Effect → Surface** vybereš materiál. Volba načte jeho barvy a parametry poškození. **Seed** mění tvar, **Depth** hloubku, **Surface detail** strukturu povrchu a **Glancing hit** s **Rotation** protažení a směr zásahu. **Cracks** je ve výchozím stavu na nule. Starší recepty si uchovávají uložené hodnoty, takže u nich nastav **Cracks** na 0 a mapy znovu přiřaď.
+- **Auto** v náhledu generátoru ukazuje decaly na šedém podkladu a světelné efekty na černém. Podklad se do PNG neukládá. Záblesky a spáleniny v nových presetech mají vypnuté paprsky. V generátoru je můžeš přidat přes **Rays** nebo **Blast streaks**.
+
 Decaly v presetech promítají podél své osy −Y (u zásahů do povrchu s normálou +Y), díry po kulkách zůstanou 12 s, spálenina 20 s, krev 15 s a pak se rozplynou. Efekt žije, dokud decal nezmizí, takže se do zásobníku (pooling) vrátí až potom.
 
 Presety si spočítají `visibility_aabb` podle rychlosti, gravitace a doby života (pád jen ve směru gravitace), místo jednotné krychle 16 m. Aditivní emitory se neřadí podle hloubky (`DRAW_ORDER_INDEX`), řazení platí jen pro průhledné.
 
-Textury presetů vytvoří generátor do `res://vfx_textures/` a vedle nich uloží recepty. Existující soubor se znovu použije, takže presety sdílí např. `smoke_puff.png` a další vytvoření je rychlé. Vlastní úprava takové textury se projeví ve všech efektech, které ji používají.
+Textury presetů vytvoří generátor do `res://vfx_textures/` a vedle nich uloží recepty. Existující soubor se znovu použije, takže presety sdílí např. `smoke_soft_life_v2.png` a další vytvoření je rychlé. Vlastní úprava takové textury se projeví ve všech efektech, které ji používají.
 
 ## Spuštění efektu ze hry
 
@@ -248,6 +260,10 @@ func _on_hit(position: Vector3, normal: Vector3) -> void:
 - `ParticleEffect3D.clear_pool()` zásobník uvolní (např. při změně levelu; efekty pod uvolněnou scénou zmizí s ní).
 
 ### Tabulka zásahů podle materiálu (`ParticleImpactTable`)
+
+V nabídce **Library → Impacts → Create Impact Table...** zvol nový název, například `res://impact_table.tres`. Vedle tabulky vznikne stejnojmenná složka se šesti scénami. Volba **Include Preset Sounds** určuje, zda se připojí zvuky presetů. Existující tabulku ani složku příkaz nepřepíše. Nové verze sdílených textur mají příponu `_v2`, aby nepřepsaly dřívější úpravy. Již uložené scény si ponechají svoje původní odkazy.
+
+Tabulku přiřaď zbrani do proměnné `impacts` v ukázce níže. Na kolideru nebo jeho rodiči nastav metadata `surface` na `concrete`, `metal`, `wood`, `brick`, `plaster` nebo `stone`. Bez rozpoznaného povrchu se použije beton. U dřeva můžeš vypnout `random_roll` na tabulce, pokud chceš zachovat orientaci vláken.
 
 Resource, který přiřadí povrchu efekt: v Inspectoru slovník `effects` (název povrchu → scéna efektu) a `default_effect` pro ostatní povrchy. Zbraň pak jen předá výsledek raycastu:
 
@@ -385,13 +401,13 @@ Generátor je samostatný modul `engine/editor/fps_studio/vfx_texture_generator.
 - **Foam** (Shapes, typ 26) je pěna na hladině shora: skvrna nebo prstenec (**Ring**) bublinek s roztrhaným okrajem, dírami a volitelnými paprsky do stran. Položí se naplocho a nechá rozlévat a mizet.
 - **Soft Smoke (Particles)** je rychlý 2D typ pro kouř z částic: nemá ostrou siluetu, průhlednost plynule slábne od středu, šum ho trhá na cáry a **Inner billows** přidávají osvětlené chuchvalce uvnitř, takže nepůsobí jako rozmazaná skvrna. Parametr **Life cycle** ve sprite sheetu udělá flipbook přes život částice (obláček mírně naroste, rozpadne se na cáry a zřídne), jak to dělají kouřové flipbooky v UE5. Objemový typ Smoke má výraznější vlastní stíny, měkkost okrajů se dá upravit přes **Edge softness** a **Edge erosion**.
 - Kouř v presetech je nastavený podle Source (HL2) a UE5 Niagara (`make_soft_smoke` v `particle_presets.cpp`):
-  - sdílený flipbook `smoke_soft_life.png` 4×4 (1024 px) přehrávaný jednou přes život částice, neutrální barva obarvená barvou částice,
+  - sdílený flipbook `smoke_soft_life_v2.png` 4×4 (1024 px) přehrávaný jednou přes život částice, neutrální barva obarvená barvou částice,
   - osvětlení scénou per-vertex (levné), takže kouř v tmavém levelu nesvítí; kdo chce svítící kouř, přepne v modulu Render stínování na Unshaded,
   - různé velikosti (Scale min/max široko), náhodná rotace s pomalým otáčením, náhodná délka života (±30 %), start menší a růst (Scale over Life),
   - u výbuchu: postupné vypouštění (Burst 0,55), rozlet do stran se silným odporem jen na začátku života (**křivka Damping**), potom vztlak. Pozor: v Godotu odpor brzdí i gravitaci/vztlak, takže kouř s odporem větším než vztlak nikdy nestoupne; proto křivka odporu, která po 30 % života klesne na nulu.
   - méně a větších částic, protože hlavní cenou kouře je překreslování průhledných ploch (overdraw).
 - **Decals** (Bullet Hole, Scorch / Burn Mark, Glass Crack, Splatter) jsou neemisivní textury s barvou a alfou pro uzly `Decal`; mimo stopu je alfa 0.
-  - *Bullet Hole*: tmavá díra se stínovanou stěnou, odštípnutý povrch, radiální praskliny a saze. Parametr **Surface**: 0 beton/omítka, 1 kov (ohnuté osvětlené lístky kolem díry, bez prasklin), 2 dřevo (odštěpek protažený podél vláken, třísky). Barva B je barva povrchu (beton šedá, dřevo hnědá).
+  - **Bullet Hole** používá pro každý povrch vlastní tvar poškození. Barevná mapa a reliéf vycházejí ze stejných vzorků. Normála se počítá Sobelovým filtrem nad sousedními řádky výškového pole. Původní čísla povrchů 0, 1 a 2 zůstala přiřazena betonu, kovu a dřevu.
   - *Scorch / Burn Mark*: tmavé saze přecházející do spáleného okraje, roztřepený obrys, radiální pruhy výbuchu a ohořelý kruh. **Blast streaks = 0** dá spáleninu po ohni bez pruhů.
   - *Glass Crack*: pavučina radiálních a kruhových prasklin, rozdrcená matná zóna a průhledná díra.
   - *Splatter*: krev, olej nebo barva; roztřepená skvrna, kapky a protažené kapky ve směru +X (otoč přes Rotation).
@@ -407,7 +423,7 @@ Generátor je samostatný modul `engine/editor/fps_studio/vfx_texture_generator.
   - *Motion & Mapping* — Speed, Rotation, Polar Coordinates a Seamless Tiling (jen pro vzory).
   - *Output* — Maps, Glow threshold, Emission energy, Resolution do 2048 px, Layout (samostatná textura, sheet 4×4, 8×8 nebo vlastní mřížka pro Water Splash), Frame rate a Duration.
   - *Post-processing* — Toon shading, prahování a rozmazání alfy, náhled alfa masky, Normal strength a color balance.
-- **Spodní lišta** obsahuje vlevo Load Recipe a Save Recipe, uprostřed stav a vpravo Close, Export PNG a tlačítko pro přiřazení jedné nebo tří map. **Generate Decal Texture...** na kartě Decal otevře kategorii Decals. Přiřazení nastaví vybrané kanály přímo na uzlu Decal (`texture_albedo`, `texture_normal`, `texture_emission`).
+- **Spodní lišta** obsahuje vlevo Load Recipe a Save Recipe, uprostřed stav a vpravo Close, Export PNG a tlačítko pro přiřazení jedné, dvou nebo tří map. **Generate Decal Texture...** na kartě Decal otevře kategorii Decals. Přiřazení nastaví vybrané kanály přímo na uzlu Decal (`texture_albedo`, `texture_normal`, `texture_emission`).
 - Recepty `.cfg` verze 3 ukládají typ, globální volby, postprocesy a parametry typu podle stabilních klíčů v sekci `[params]`. Recepty verze 1 a 2 se načtou se stejným typem, barvami, rychlostí a rotací; ostatní parametry dostanou výchozí hodnoty nového generátoru.
 
 ## Implementace

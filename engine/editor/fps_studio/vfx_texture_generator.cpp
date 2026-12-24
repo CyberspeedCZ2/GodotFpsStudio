@@ -447,13 +447,13 @@ struct TypeTable {
 			push(t);
 		}
 		{
-			TypeInfo t = make_type(TYPE_FLASH, "Muzzle Flash / Flare", "Energy & Light", "Bright flash with star rays, an anamorphic streak and halo.", 1.0f, 0.55f, 0.16f, 1.0f, 0.95f, 0.82f, "Glow color", "Core color", false, false);
+			TypeInfo t = make_type(TYPE_FLASH, "Muzzle Flash / Flare", "Energy & Light", "Soft flash with optional star rays, streak and halo.", 1.0f, 0.55f, 0.16f, 1.0f, 0.95f, 0.82f, "Glow color", "Core color", false, false);
 			add_param(t, "core", "Core size", 0.01f, 0.4f, 0.005f, 0.09f, "Size of the bright core.");
-			add_param(t, "rays", "Rays", 0.0f, 16.0f, 1.0f, 6.0f, "Number of star rays.");
+			add_param(t, "rays", "Rays", 0.0f, 16.0f, 1.0f, 0.0f, "Number of star rays. Zero gives a soft flash.");
 			add_param(t, "ray_length", "Ray length", 0.0f, 1.0f, 0.01f, 0.75f, "Length of the rays.");
 			add_param(t, "ray_sharpness", "Ray sharpness", 1.0f, 64.0f, 0.5f, 18.0f, "Narrowness of the rays.");
-			add_param(t, "streak", "Streak", 0.0f, 2.0f, 0.01f, 0.6f, "Horizontal anamorphic streak.");
-			add_param(t, "halo", "Halo", 0.0f, 1.0f, 0.01f, 0.25f, "Brightness of the halo ring.");
+			add_param(t, "streak", "Streak", 0.0f, 2.0f, 0.01f, 0.0f, "Horizontal anamorphic streak.");
+			add_param(t, "halo", "Halo", 0.0f, 1.0f, 0.01f, 0.0f, "Brightness of the halo ring.");
 			add_param(t, "intensity", "Intensity", 0.2f, 6.0f, 0.01f, 2.0f, "Overall brightness.");
 			push(t);
 		}
@@ -519,14 +519,17 @@ struct TypeTable {
 			push(t);
 		}
 		{
-			TypeInfo t = make_type(TYPE_BULLET_HOLE, "Bullet Hole", "Decals", "Bullet hole decal: dark hole, chipped surface, cracks and soot. Surface: concrete, metal (bent rim) or wood (splinters).", 0.04f, 0.035f, 0.03f, 0.62f, 0.6f, 0.56f, "Hole / soot color", "Chipped surface color", false, false);
-			add_param(t, "hole_size", "Hole size", 0.02f, 0.3f, 0.005f, 0.09f, "Radius of the dark hole.");
-			add_param(t, "chip_size", "Chipped area", 0.0f, 0.9f, 0.01f, 0.4f, "Radius of the chipped, freshly exposed surface around the hole.");
-			add_param(t, "cracks", "Cracks", 0.0f, 16.0f, 1.0f, 7.0f, "Number of radial cracks.");
-			add_param(t, "crack_length", "Crack length", 0.0f, 1.0f, 0.01f, 0.65f, "How far the cracks reach.");
-			add_param(t, "roughness", "Roughness", 0.0f, 1.0f, 0.01f, 0.6f, "Irregularity of the hole and the chipped edge.");
-			add_param(t, "soot", "Soot", 0.0f, 1.0f, 0.01f, 0.45f, "Dark powder burn around the hole.");
-			add_param(t, "surface", "Surface", 0.0f, 2.0f, 1.0f, 0.0f, "0 = concrete / plaster, 1 = metal (bent bright rim), 2 = wood (splinters along the grain).");
+			TypeInfo t = make_type(TYPE_BULLET_HOLE, "Bullet Hole", "Decals", "Choose a surface for the fracture pattern and colors. Change Seed for another hit. Rotation turns the grain and impact direction.", 0.045f, 0.038f, 0.032f, 0.68f, 0.66f, 0.62f, "Cavity color", "Exposed surface", false, false);
+			add_param(t, "hole_size", "Hole size", 0.02f, 0.3f, 0.005f, 0.085f, "Radius of the central cavity.");
+			add_param(t, "chip_size", "Chipped area", 0.0f, 0.9f, 0.01f, 0.46f, "Extent of broken surface around the cavity.");
+			add_param(t, "cracks", "Cracks", 0.0f, 16.0f, 1.0f, 0.0f, "Set to zero to remove fractures, grain splits or metal scratches.");
+			add_param(t, "crack_length", "Crack length", 0.0f, 1.0f, 0.01f, 0.48f, "Length of fractures beyond the broken surface.");
+			add_param(t, "roughness", "Roughness", 0.0f, 1.0f, 0.01f, 0.78f, "Break up the edges of the cavity and the rim.");
+			add_param(t, "soot", "Soot", 0.0f, 1.0f, 0.01f, 0.24f, "Powder residue near the impact.");
+			add_param(t, "surface", "Surface", 0.0f, float(SURFACE_COUNT - 1), 1.0f, 0.0f, "Selecting a surface loads its fracture settings and colors.");
+			add_param(t, "depth", "Depth", 0.0f, 2.0f, 0.01f, 1.0f, "Depth of the cavity and strength of its relief.");
+			add_param(t, "detail", "Surface detail", 0.0f, 1.0f, 0.01f, 0.8f, "Granular debris, pitting, scuffs or wood fibers.");
+			add_param(t, "obliquity", "Glancing hit", 0.0f, 1.0f, 0.01f, 0.0f, "Stretch the damage along the impact direction. Use Rotation to turn it.");
 			push(t);
 		}
 		{
@@ -534,7 +537,7 @@ struct TypeTable {
 			add_param(t, "radius", "Radius", 0.2f, 0.95f, 0.01f, 0.72f, "Size of the mark.");
 			add_param(t, "irregularity", "Irregularity", 0.0f, 1.0f, 0.01f, 0.5f, "Ragged outline.");
 			add_param(t, "darkness", "Darkness", 0.0f, 1.0f, 0.01f, 0.85f, "Opacity of the soot core.");
-			add_param(t, "streaks", "Blast streaks", 0.0f, 48.0f, 1.0f, 18.0f, "Radial streaks from the blast. 0 gives a burn mark.");
+			add_param(t, "streaks", "Blast streaks", 0.0f, 48.0f, 1.0f, 0.0f, "Radial streaks from the blast. 0 gives a burn mark.");
 			add_param(t, "streak_strength", "Streak strength", 0.0f, 1.0f, 0.01f, 0.6f, "Length and opacity of the streaks.");
 			add_param(t, "char_ring", "Char ring", 0.0f, 1.0f, 0.01f, 0.35f, "Darker charred ring inside the mark.");
 			add_param(t, "detail", "Detail", 1.0f, 12.0f, 0.1f, 5.0f, "Scale of the soot noise.");
@@ -670,6 +673,11 @@ struct FrameContext {
 	// Precomputed bolt geometry for lightning and arcs.
 	Segment segments[MAX_SEGMENTS];
 	int segment_count = 0;
+	// Unit direction, per-fracture reach and lateral offset.
+	struct Fracture {
+		float dx, dy, reach, offset;
+	} fractures[16];
+	int fracture_count = 0;
 	// Bokeh disks.
 	float disks[64][4];
 	int disk_count = 0;
@@ -777,7 +785,15 @@ void setup_frame(FrameContext &c, const Settings &s) {
 	const float light_angle = light_index >= 0 ? s.params[light_index] * PI / 180.0f : 2.0f;
 	c.light_dir = normalize3(V3(std::cos(light_angle), std::sin(light_angle), 0.2f));
 
-	if (s.type == TYPE_LIGHTNING) {
+	if (s.type == TYPE_BULLET_HOLE) {
+		Rng rng(s.seed + 139u);
+		c.fracture_count = int(clampf(param(c, 2) + 0.5f, 0, 16));
+		const float phase = rng.next() * TAU;
+		for (int i = 0; i < c.fracture_count; i++) {
+			const float a = phase + TAU * (i + rng.range(-0.45f, 0.45f)) / c.fracture_count;
+			c.fractures[i] = { std::cos(a), std::sin(a), rng.range(0.52f, 1.0f), rng.range(-1.0f, 1.0f) };
+		}
+	} else if (s.type == TYPE_LIGHTNING) {
 		const float rate = param(c, 5);
 		const uint32_t step = rate > 0.0f ? uint32_t(std::floor(c.t * rate)) : 0u;
 		Rng rng(s.seed * 7919u + step * 104729u);
@@ -2081,7 +2097,9 @@ void render_debris(const FrameContext &c, float x, float y, float *r_px) {
 
 	// Chip frame: random rotation and elongation, scaled to stay in the frame.
 	const float rot = rnd(0) * TAU;
-	const float stretch = 1.0f - elongation * 0.55f * rnd(1);
+	// Full elongation is for thin wooden splinters. Keep the existing
+	// range of compact chip shapes below the midpoint.
+	const float stretch = (1.0f - elongation * 0.55f * rnd(1)) * (1.0f - 0.77f * smoothstepf(0.5f, 1.0f, elongation));
 	const float cr = std::cos(rot);
 	const float sr = std::sin(rot);
 	const float px = (x * cr + y * sr);
@@ -2188,13 +2206,127 @@ inline float radial_crack_distance(float x, float y, float r, float a0, float wo
 	return std::fabs(-std::sin(a) * x + std::cos(a) * y);
 }
 
-// Height of the last render_decal sample (relative surface height: holes and
-// cracks below 0, bent metal and wet splatter above). Used for normal maps.
-thread_local float t_decal_height = 0.0f;
-
-void render_decal(const FrameContext &c, float x, float y, float *r_px) {
+// Build the cavity, broken surface and surrounding residue in the same
+// coordinates. The normal pass reads the corresponding signed relief.
+void render_impact(const FrameContext &c, float x, float y, float *r_px, float &h) {
 	const Settings &s = *c.s;
-	float &h = t_decal_height;
+	const float radius = len2(x, y);
+	if (radius >= 0.99f) {
+		write_flat(r_px, c.color_a, 0.0f, s);
+		return;
+	}
+	const float hole = maxf(0.02f, param(c, 0));
+	const float chip = maxf(hole, param(c, 1));
+	const float rough = param(c, 4);
+	const int surface = int(param(c, 6) + 0.5f);
+	const bool wood = surface == SURFACE_WOOD;
+	const bool metal = surface == SURFACE_METAL;
+	const bool plaster = surface == SURFACE_PLASTER;
+	const float depth = param(c, 7);
+	const float detail = param(c, 8);
+	const float skew = param(c, 9);
+	y /= 1.0f + skew * (y > 0.0f ? 1.45f : 0.35f);
+	const float r = len2(x, y);
+	const float nx = x / maxf(r, 1e-5f);
+	const float ny = y / maxf(r, 1e-5f);
+	const uint32_t seed = s.seed;
+	auto noise = [&](float u, float v, uint32_t k) { return gnoise3(u, v, 3.17f, seed + k); };
+	const float coarse = fbm(V3(x * 5, y * 5, 1.4f), 4, 0.62f, seed);
+	const float grit = noise(x * 63, y * 63, 24);
+	const float fine = noise(x * 117, y * 117, 13);
+	const float rim_noise = noise(nx * 2, ny * 2, 88) + 0.42f * noise(nx * 5, ny * 5, 3);
+	const float bore = hole * (1.0f + rough * (0.32f * rim_noise + 0.16f * grit));
+	const float wall = r / maxf(0.01f, bore);
+	const float facing = 0.52f * nx - 0.82f * ny;
+	const float soot = param(c, 5) * smoothstepf(chip * 1.52f, hole, r) * saturate(0.78f + coarse + 0.3f * grit);
+	float alpha = soot;
+	V3 color = c.color_a;
+	const V3 &exposed = c.color_b;
+	const float grain_x = x + noise(x * 6, y * 2, 11) * 0.018f;
+	const float grain = wood ? noise(grain_x * 60, y * 2, 9) + 0.5f * noise(grain_x * 111, y * 6, 12) : 0.0f;
+	if (chip > hole && r < chip * 1.75f) {
+		float cut, shade, relief;
+		if (metal) {
+			// A pressed-in dish with a thin displaced lip and scattered bare steel.
+			const float fold = noise(nx * 4.0f, ny * 4.0f, 37);
+			const float lip = smoothstepf(0.55f, 0.04f, absf(wall - 1.28f - rough * fold * 0.4f));
+			const float dish = smoothstepf(chip, hole, r + rough * (0.045f * coarse + 0.018f * grit));
+			const float scuff = saturate(dish * (0.48f + detail * (coarse + 0.6f * grit + 0.6f * fine)));
+			cut = saturate(lip + 0.64f * dish + scuff);
+			const float glint = saturate(0.48f + 0.58f * facing + fold * 0.58f);
+			shade = 0.12f + 0.17f * dish + lip * (0.11f + 0.91f * glint) + scuff * 0.42f + grit * 0.17f * detail;
+			relief = -0.5f * dish + lip * (0.39f + 0.31f * fold) + 0.045f * scuff;
+		} else if (wood) {
+			// Broken fibers vary in length but keep the direction of the grain.
+			const float split = len2(grain_x * 2.12f, y * 0.92f) / chip;
+			const float edge = 0.78f + rough * (0.39f * grain + 0.56f * coarse + 0.14f * grit);
+			cut = smoothstepf(edge + 0.065f, edge - 0.03f, split);
+			const float fiber = detail * (grain + 0.44f * noise(grain_x * 125, y * 14, 14));
+			const float bevel = smoothstepf(0.22f, 0.0f, absf(split - edge));
+			shade = 0.65f + 0.28f * fiber + 0.23f * coarse + 0.19f * facing + 0.25f * bevel;
+			relief = -0.36f + 0.26f * fiber + 0.38f * bevel;
+		} else {
+			// Aggregate fractures into small facets. Break up both the outline
+			// and the shading so the crater has no continuous drawn contour.
+			float f1, f2, cell;
+			const float freq = surface == SURFACE_STONE ? 9.0f : (plaster ? 6.0f : 16.0f);
+			voronoi2(x * freq + coarse * 0.6f, y * freq + grit * 0.08f, seed + 32u, 1.0f, 0, f1, f2, cell);
+			const float facet = cell - 0.5f;
+			const float edge = 0.8f + rough * (0.31f * rim_noise + 0.54f * coarse + 0.32f * facet + 0.1f * grit);
+			const float d = len2(x, surface == SURFACE_BRICK ? y * 1.34f : y) / chip;
+			const float inside = edge - d;
+			const float flakes = smoothstepf(0.27f, 0.0f, f1) * smoothstepf(-0.5f, 0.0f, inside) * detail;
+			cut = maxf(smoothstepf(-0.065f, 0.045f, inside), flakes);
+			const float seam = smoothstepf(0.13f, 0.0f, f2 - f1);
+			const float aggregate = detail * (0.53f * facet - 0.09f * seam + 0.28f * grit + 0.14f * fine);
+			const float slope = smoothstepf(0.0f, 0.73f, inside);
+			const float bevel = smoothstepf(0.19f, 0.0f, absf(inside - 0.035f));
+			shade = 0.81f - 0.34f * slope + 0.14f * facing + 0.2f * coarse + aggregate + bevel * (0.09f + 0.13f * facing);
+			if (plaster) {
+				shade += 0.06f - 0.26f * smoothstepf(0.31f, 0.42f, inside + 0.07f * grit);
+			}
+			relief = -0.12f - 0.38f * slope + 0.24f * aggregate + 0.12f * bevel;
+		}
+		alpha = maxf(cut, soot);
+		color = mix3(color, exposed * maxf(0.05f, shade), saturate(cut / maxf(alpha, 0.001f)) * (1.0f - 0.55f * soot));
+		h = cut * relief;
+	}
+	// Tapered fissures, individual splinters and short scratches. Keep
+	// their color dark even at low alpha to avoid pale halos on a wall.
+	const float reach = chip + param(c, 3) * (0.97f - chip);
+	for (int i = 0; i < c.fracture_count; ++i) {
+		const auto &f = c.fractures[i];
+		const float along = wood ? ((i & 1) ? y : -y) : x * f.dx + y * f.dy;
+		const float end = f.reach * reach;
+		if (along < hole || along > end) {
+			continue;
+		}
+		const float t = along / end;
+		float delta = wood ? grain_x - f.offset * chip * 0.31f : y * f.dx - x * f.dy;
+		if (absf(delta) > 0.13f) {
+			continue;
+		}
+		const float bend = noise(along * 8, i, 51) + 0.44f * noise(along * 22, i, 63);
+		delta += (wood ? 0.012f : (metal ? 0.009f : 0.075f)) * rough * bend;
+		const float width = (wood ? 0.012f : 0.008f) * (1.0f - 0.84f * t);
+		const float line = smoothstepf(width + 0.005f, 0.0f, absf(delta)) * smoothstepf(1.0f, 0.36f, t) * saturate(0.81f + 0.42f * grit);
+		const float opacity = line * (metal ? 0.3f * smoothstepf(0.82f, 0.32f, t) : (wood ? 0.3f : 0.46f));
+		const V3 fracture = metal ? exposed : mix3(c.color_a, exposed, wood ? 0.36f : 0.24f);
+		color = mix3(color, fracture, opacity / maxf(alpha + opacity * (1.0f - alpha), 0.001f));
+		alpha += (1.0f - alpha) * opacity;
+		h -= 0.16f * opacity;
+	}
+	const float cavity = smoothstepf(1.22f, 0.78f, wall);
+	const float occlusion = smoothstepf(metal ? 1.38f : 2.55f, 0.78f, wall);
+	color = mix3(color, c.color_a, occlusion * saturate(depth * (0.77f - 0.2f * facing)));
+	color = mix3(color, c.color_a * (0.42f + 0.19f * facing), cavity);
+	h = depth * mixf(h, -1.55f, smoothstepf(1.65f, 0.65f, wall));
+	const float fade = smoothstepf(0.99f, 0.9f, radius);
+	write_flat(r_px, color, maxf(alpha, cavity) * fade, s);
+}
+
+void render_decal(const FrameContext &c, float x, float y, float *r_px, float &h) {
+	const Settings &s = *c.s;
 	h = 0.0f;
 	const V3 &ca = c.color_a;
 	const V3 &cb = c.color_b;
@@ -2202,105 +2334,9 @@ void render_decal(const FrameContext &c, float x, float y, float *r_px) {
 	const float angle = std::atan2(y, x);
 	const V3 dir(std::cos(angle), std::sin(angle), 0.0f);
 	switch (s.type) {
-		case TYPE_BULLET_HOLE: {
-			const float hole = param(c, 0);
-			const float chip = maxf(param(c, 1), hole);
-			const int cracks = int(param(c, 2) + 0.5f);
-			const float crack_len = param(c, 3);
-			const float rough = param(c, 4);
-			const float soot = param(c, 5);
-			const int surface = int(param(c, 6) + 0.5f);
-			// Wood: the chipped area stretches along the grain (Y).
-			const float ex = surface == 2 ? x * 1.7f : x;
-			const float er = len2(ex, y);
-			const float edge_noise = fbm(V3(dir.x * 2.5f, dir.y * 2.5f, 0.0f) + seed_offset(s.seed), 4, 0.55f, s.seed);
-			const float rr = er * (1.0f + rough * 0.45f * edge_noise);
-			const float grain = fbm(V3(x * 3.0f, y * 28.0f, 0.0f) + seed_offset(s.seed + 5u), 3, 0.5f, s.seed + 5u);
-			V3 color = cb;
-			float alpha = 0.0f;
-			// Chipped, freshly exposed surface.
-			if (chip > hole && surface != 1) {
-				const float chunk = fbm(V3(x * 9.0f, y * 9.0f, 0.0f) + seed_offset(s.seed + 2u), 4, 0.55f, s.seed + 2u);
-				const float edge = chip * (0.85f + 0.3f * chunk);
-				const float a_chip = smoothstepf(edge, edge - 0.02f, rr);
-				const float shade = 0.85f + 0.3f * chunk + (surface == 2 ? 0.2f * grain : 0.0f);
-				color = cb * shade;
-				alpha = a_chip;
-				// Chipped surface sits lower, rough with the chunks / grain.
-				h = -a_chip * (0.25f + 0.15f * chunk + (surface == 2 ? 0.08f * grain : 0.0f));
-			}
-			// Soot / powder burn.
-			if (soot > 0.0f) {
-				const float sr = maxf(chip, hole * 2.0f) * 1.5f;
-				const float n = fbm(V3(x * 6.0f, y * 6.0f, 0.0f) + seed_offset(s.seed + 9u), 4, 0.5f, s.seed + 9u) * 0.5f + 0.5f;
-				const float k = saturate(1.0f - rr / sr) * soot * (0.6f + 0.6f * n);
-				color = mix3(color, ca, saturate(k * 1.2f));
-				alpha = maxf(alpha, saturate(k * 1.1f));
-			}
-			// Metal: bent, lit petals around the hole.
-			if (surface == 1) {
-				const float petal_n = gnoise3(angle * 2.0f, 0.0f, 0.0f, s.seed + 21u);
-				const float petals = std::cos(angle * 7.0f + petal_n * 3.0f) * 0.5f + 0.5f;
-				const float rim_r = hole * (1.9f + 0.6f * petals);
-				const float rim = smoothstepf(rim_r, rim_r - hole * 0.25f, rr) * smoothstepf(hole * 0.95f, hole * 1.1f, rr);
-				// Petals bend towards the viewer: lit on one side, shaded on the other.
-				const float facing = std::cos(angle - 2.2f) * 0.5f + 0.5f;
-				const float lit = saturate(0.25f + 0.9f * facing * (0.5f + 0.5f * petals));
-				const V3 bright = mix3(cb, V3(1.0f, 1.0f, 1.0f), 0.45f);
-				const V3 metal_color = mix3(ca * 2.5f, bright, lit);
-				color = mix3(color, metal_color, rim);
-				alpha = maxf(alpha, rim);
-				h = maxf(h, rim * (0.3f + 0.45f * petals)); // Petals bent outwards.
-			}
-			// Radial cracks (concrete) / splinters (wood).
-			if (cracks > 0 && surface != 1) {
-				const float reach = chip + crack_len * (0.95f - chip);
-				for (int k = 0; k < cracks; k++) {
-					const float a0 = (float(k) + hash_angle(s.seed, k) * 0.8f) / float(cracks) * TAU;
-					const float len = reach * (0.55f + 0.45f * hash_angle(s.seed + 7u, k));
-					float d;
-					float along;
-					if (surface == 2) {
-						// Splinters run along the grain, up or down.
-						const float sx = (hash_angle(s.seed + 11u, k) - 0.5f) * chip * 1.2f;
-						const float sign = (k & 1) ? 1.0f : -1.0f;
-						d = std::fabs(x - sx - 0.04f * gnoise3(y * 8.0f, float(k), 0.0f, s.seed));
-						along = y * sign;
-						if (along < 0.0f) {
-							continue;
-						}
-					} else {
-						d = radial_crack_distance(x, y, r, a0, rough + 0.3f, s.seed, k);
-						along = x * std::cos(a0) + y * std::sin(a0);
-						if (along < 0.0f) {
-							continue;
-						}
-					}
-					if (along > len) {
-						continue;
-					}
-					const float taper = 1.0f - along / len;
-					const float w = 0.006f + 0.008f * taper;
-					const float line = smoothstepf(w, w * 0.3f, d) * taper;
-					if (line > 0.0f) {
-						color = mix3(color, ca, line);
-						alpha = maxf(alpha, line);
-						h -= 0.45f * line; // Grooves.
-					}
-				}
-			}
-			// The hole itself with a shaded inner wall.
-			const float hole_r = hole * (1.0f + rough * 0.3f * edge_noise);
-			const float wall_r = hole_r * (surface == 1 ? 1.12f : 1.35f);
-			if (r < wall_r) {
-				const float wall = smoothstepf(wall_r, hole_r * 0.7f, r);
-				color = mix3(color, ca * 0.6f, wall);
-				h = h + (-1.2f - h) * smoothstepf(wall_r, hole_r * 0.4f, r); // The hole goes in.
-				alpha = maxf(alpha, smoothstepf(wall_r, hole_r, r));
-			}
-			write_flat(r_px, color, alpha, s);
+		case TYPE_BULLET_HOLE:
+			render_impact(c, x, y, r_px, h);
 			return;
-		}
 		case TYPE_SCORCH: {
 			const float radius = param(c, 0);
 			const float irr = param(c, 1);
@@ -2671,7 +2707,9 @@ void render_uv(const FrameContext &c, float u, float v, float *r_out, SurfaceSam
 		case TYPE_SCORCH:
 		case TYPE_GLASS_CRACK:
 		case TYPE_SPLATTER:
-			render_decal(c, x, y, r_out);
+			render_decal(c, x, y, r_out, r_surface.height);
+			// Match the original central difference strength in the Sobel filter.
+			r_surface.height *= 12.0f / 512.0f;
 			break;
 		default:
 			render_2d(c, x, y, r_out);
@@ -2739,7 +2777,7 @@ void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out,
 	if (!c.s->output_normal) {
 		return;
 	}
-	if (c.info && (c.info->volumetric || c.info->supports_tiling)) {
+	if (c.info && (c.info->volumetric || c.info->supports_tiling || is_decal_type(c.s->type))) {
 		r_out[0] = surface.height;
 		return;
 	}
@@ -2747,30 +2785,7 @@ void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out,
 		r_out[0] = surface.normal.x;
 		r_out[1] = surface.normal.y;
 		r_out[2] = surface.normal.z;
-		return;
 	}
-	if (!is_decal_type(c.s->type)) {
-		return;
-	}
-	// Normal map from the decal height field: central differences over one
-	// pixel, scaled so the strength looks the same at every resolution.
-	float sample[4];
-	const float step = 1.0f / float(size);
-	render_uv(c, u - step, v, sample, surface);
-	const float h_left = t_decal_height;
-	render_uv(c, u + step, v, sample, surface);
-	const float h_right = t_decal_height;
-	render_uv(c, u, v - step, sample, surface);
-	const float h_up = t_decal_height;
-	render_uv(c, u, v + step, sample, surface);
-	const float h_down = t_decal_height;
-	const float k = c.s->normal_strength * float(size) / 512.0f;
-	V3 n(-(h_right - h_left) * k, (h_down - h_up) * k, 1.0f);
-	n = normalize3(n);
-	r_out[0] = n.x * 0.5f + 0.5f;
-	r_out[1] = n.y * 0.5f + 0.5f;
-	r_out[2] = n.z * 0.5f + 0.5f;
-	r_out[3] = alpha;
 }
 
 // Keep three depth rows per worker. Only the two halo rows overlap between
@@ -2779,7 +2794,7 @@ template <typename WriteRow>
 void render_batch(const Settings &s, int size, int begin, int end, CompanionMaps maps, WriteRow write_row) {
 	static thread_local FrameContext context;
 	setup_frame(context, s);
-	const bool filter = s.output_normal && context.info && (context.info->volumetric || context.info->supports_tiling);
+	const bool filter = s.output_normal && context.info && (context.info->volumetric || context.info->supports_tiling || is_decal_type(s.type));
 	static thread_local std::vector<float> scratch;
 	const size_t stride = size_t(size) * 4;
 	const size_t needed = stride * (filter ? 4 : 1);
@@ -2869,6 +2884,37 @@ int find_param(const TypeInfo *p_info, const char *p_key) {
 		}
 	}
 	return -1;
+}
+
+struct ImpactProfile {
+	const char *name;
+	float hole, chip, length, roughness, soot, depth, detail;
+	float exposed[3];
+};
+
+static constexpr ImpactProfile IMPACT_PROFILES[SURFACE_COUNT] = {
+	{ "Concrete", 0.085f, 0.46f, 0.48f, 0.78f, 0.24f, 1.0f, 0.8f, { 0.68f, 0.66f, 0.62f } },
+	{ "Metal", 0.115f, 0.34f, 0.27f, 0.61f, 0.38f, 1.3f, 0.62f, { 0.76f, 0.79f, 0.82f } },
+	{ "Wood", 0.095f, 0.5f, 0.76f, 0.8f, 0.18f, 0.95f, 0.92f, { 0.85f, 0.65f, 0.42f } },
+	{ "Brick", 0.08f, 0.52f, 0.58f, 0.88f, 0.2f, 1.12f, 0.85f, { 0.75f, 0.42f, 0.27f } },
+	{ "Plaster", 0.075f, 0.56f, 0.69f, 0.68f, 0.16f, 0.68f, 0.38f, { 0.93f, 0.9f, 0.82f } },
+	{ "Stone", 0.065f, 0.38f, 0.34f, 0.9f, 0.19f, 0.86f, 0.74f, { 0.57f, 0.59f, 0.63f } },
+};
+
+const char *get_impact_surface_name(int p_surface) {
+	return IMPACT_PROFILES[p_surface >= 0 && p_surface < SURFACE_COUNT ? p_surface : 0].name;
+}
+
+void apply_impact_surface(Settings &r_settings, int p_surface) {
+	if (p_surface < 0 || p_surface >= SURFACE_COUNT) {
+		return;
+	}
+	r_settings.type = TYPE_BULLET_HOLE;
+	apply_type_defaults(r_settings);
+	const ImpactProfile &profile = IMPACT_PROFILES[p_surface];
+	const float values[] = { profile.hole, profile.chip, 0.0f, profile.length, profile.roughness, profile.soot, float(p_surface), profile.depth, profile.detail };
+	std::memcpy(r_settings.params, values, sizeof(values));
+	std::memcpy(r_settings.color_b, profile.exposed, sizeof(profile.exposed));
 }
 
 void apply_type_defaults(Settings &r_settings, bool p_colors) {

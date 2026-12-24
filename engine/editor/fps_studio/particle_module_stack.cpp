@@ -684,6 +684,15 @@ void FPSParticleModuleStack::_build_event() {
 				generate->set_tooltip_text(TTR("Open the Texture Generator on the Decals category (bullet hole, scorch / burn mark, glass crack, splatter). Choose color, normal, emission or all three maps to apply to the decal."));
 				generate->connect(SceneStringName(pressed), callable_mp(this, &FPSParticleModuleStack::_on_generate_texture_pressed));
 				module_contents[MODULE_EVENT]->add_child(generate);
+				MenuButton *impacts = memnew(MenuButton);
+				impacts->set_text(TTR("Bullet Hole Surface..."));
+				impacts->set_flat(false);
+				impacts->set_tooltip_text(TTR("Preview a fresh hole for this material. Apply Color + Normal replaces the decal maps and keeps the emitter settings."));
+				for (int i = 0; i < VFXTextureGenerator::SURFACE_COUNT; i++) {
+					impacts->get_popup()->add_item(String::utf8(VFXTextureGenerator::get_impact_surface_name(i)), i);
+				}
+				impacts->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &FPSParticleModuleStack::_on_bullet_surface_selected));
+				module_contents[MODULE_EVENT]->add_child(impacts);
 			}
 			_add_row(MODULE_EVENT, TARGET_NODE, "texture_normal", "texture_normal", TTR("Normal Map"));
 			_add_row(MODULE_EVENT, TARGET_NODE, "texture_emission", "texture_emission", TTR("Emission Map"));
@@ -1553,6 +1562,7 @@ void FPSParticleModuleStack::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_history_changed", "property"), &FPSParticleModuleStack::_history_changed);
 	ADD_SIGNAL(MethodInfo("property_edited", PropertyInfo(Variant::STRING, "property")));
 	ADD_SIGNAL(MethodInfo("generate_texture_requested"));
+	ADD_SIGNAL(MethodInfo("bullet_surface_selected", PropertyInfo(Variant::INT, "surface")));
 	ADD_SIGNAL(MethodInfo("level_collision_requested"));
 }
 
@@ -1986,6 +1996,10 @@ void FPSParticleModuleStack::_on_add_attractor_pressed() {
 	undo_redo->add_do_method(this, "_history_changed", StringName("attractor"));
 	undo_redo->add_undo_method(this, "_history_changed", StringName("attractor"));
 	undo_redo->commit_action();
+}
+
+void FPSParticleModuleStack::_on_bullet_surface_selected(int p_surface) {
+	emit_signal(SNAME("bullet_surface_selected"), p_surface);
 }
 
 void FPSParticleModuleStack::_on_generate_texture_pressed() {

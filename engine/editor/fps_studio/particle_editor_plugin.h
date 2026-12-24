@@ -102,6 +102,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	LineEdit *rename_effect_line_edit = nullptr;
 	EditorFileDialog *save_scene_dialog = nullptr;
 	EditorFileDialog *load_scene_dialog = nullptr;
+	EditorFileDialog *impact_table_dialog = nullptr;
 	EditorFileDialog *texture_save_dialog = nullptr;
 	EditorFileDialog *texture_recipe_save_dialog = nullptr;
 	EditorFileDialog *texture_recipe_load_dialog = nullptr;
@@ -151,7 +152,8 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 		MAP_COLOR,
 		MAP_NORMAL,
 		MAP_EMISSION,
-		MAP_ALL,
+		MAP_ALL, // Also the number of individual channels.
+		MAP_COLOR_NORMAL,
 	};
 	OptionButton *texture_generator_maps = nullptr;
 	OptionButton *texture_generator_preview_map = nullptr;
@@ -406,6 +408,8 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _on_texture_generator_type_selected();
 	void _select_texture_type(int p_type, bool p_reset_params);
 	void _rebuild_texture_param_controls();
+	static bool _includes_map(int p_mode, int p_channel);
+	void _on_impact_surface_selected(int p_surface);
 	void _update_texture_map_controls();
 	void _on_texture_maps_selected(int p_index);
 	void _on_texture_preview_map_selected(int p_index);
@@ -475,7 +479,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	Node *_convert_to_effect_root(Node *p_root);
 	void _assign_level_owners(Node *p_instance, Node *p_owner);
 	void _create_preset_document(int p_preset);
-	void _apply_preset_textures(const Vector<FPSParticlePresets::TextureRequest> &p_textures, bool p_bake);
+	bool _apply_preset_textures(const Vector<FPSParticlePresets::TextureRequest> &p_textures, bool p_bake);
 	void _apply_preset_sounds(Node *p_node, bool p_bake);
 
 	// Library / Content Browser thumbnails, rendered one at a time offscreen.
@@ -546,7 +550,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	Ref<Texture2D> _get_cached_effect_thumbnail(const String &p_path);
 	Ref<Texture2D> _bake_preset_texture(const VFXTextureGenerator::Settings &p_settings, const String &p_file_name, int p_resolution, int p_columns, double p_duration);
 	void _on_module_stack_property_edited(const String &p_property);
-	void _on_module_stack_generate_texture();
+	void _on_module_stack_generate_texture(int p_surface);
 	void _bake_level_particle_collision();
 	void _add_track_node(Node3D *p_track);
 	bool _can_drop_on_emitter_tree(const Point2 &p_point, const Variant &p_data) const;
@@ -621,6 +625,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _on_panel_split_drag_ended();
 	void _on_layout_menu_id(int p_id);
 	void _on_library_menu_id(int p_id);
+	void _on_impact_table_path_selected(const String &p_path);
 	void _update_library_menu();
 	void _open_library_entry(const String &p_entry);
 	void _set_panel_visible(int p_panel, bool p_visible);
@@ -664,7 +669,8 @@ public:
 
 	// A Library entry or effect path ready to preview (Content Browser tooltip).
 	Node *instantiate_preview_subject(const String &p_path, int p_kind) { return _instantiate_preview_subject(p_path, p_kind); }
-	Error bake_preset_scene(int p_preset, const String &p_path);
+	Error bake_preset_scene(int p_preset, const String &p_path, bool p_include_sounds = true);
+	Error bake_impact_table(const String &p_path, bool p_include_sounds = true);
 
 	FPSStudioParticleEditorPlugin();
 };

@@ -79,6 +79,7 @@
 #include "scene/resources/audio/audio_stream_wav.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/particle_effect_3d.h"
+#include "scene/3d/particle_impact_table.h"
 #include "scene/3d/world_environment.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/separator.h"
@@ -175,6 +176,7 @@ static bool library_hover_preview_enabled() {
 	return double(EDITOR_GET("fps_studio/particles/library_hover_preview_delay")) > 0.0;
 }
 static const int PARTICLE_LIBRARY_TOGGLE_PANEL = 3000;
+static const int PARTICLE_LIBRARY_IMPACT_TABLE = 3001;
 static const int PARTICLE_BOTTOM_TAB_TIMELINE = 0;
 static const int PARTICLE_BOTTOM_TAB_LOGIC = 1;
 
@@ -239,10 +241,12 @@ static Ref<Image> render_vfx_texture_frame(const VFXTextureGenerator::Settings &
 	job.buffer = bytes.ptrw();
 	PackedByteArray color;
 	PackedByteArray emission;
-	if (r_color && r_emission) {
+	if (r_color) {
 		color.resize(bytes.size());
-		emission.resize(bytes.size());
 		job.maps.color = color.ptrw();
+	}
+	if (r_emission) {
+		emission.resize(bytes.size());
 		job.maps.emission = emission.ptrw();
 	}
 	const int batches = (p_size + VFX_ROW_BATCH - 1) / VFX_ROW_BATCH;
@@ -254,8 +258,10 @@ static Ref<Image> render_vfx_texture_frame(const VFXTextureGenerator::Settings &
 			_vfx_texture_render_row(&job, y);
 		}
 	}
-	if (r_color && r_emission) {
+	if (r_color) {
 		*r_color = Image::create_from_data(p_size, p_size, false, Image::FORMAT_RGBA8, color);
+	}
+	if (r_emission) {
 		*r_emission = Image::create_from_data(p_size, p_size, false, Image::FORMAT_RGBA8, emission);
 	}
 	return Image::create_from_data(p_size, p_size, false, Image::FORMAT_RGBA8, bytes);
@@ -1384,6 +1390,34 @@ void FPSStudioParticleEditorPlugin::_set_edited_emitter(Node *p_node, bool p_upd
 	}
 }
 
+// A decal has no visible pixels without receiving geometry. Add a neutral
+// surface only to preview copies. Parent it to the decal so edits to the
+// projection transform also move the receiver.
+static void add_decal_preview_surfaces(Node *p_copy) {
+	Vector<Node *> tracks;
+	collect_tracks(p_copy, tracks);
+	for (Node *track : tracks) {
+		Decal *decal = Object::cast_to<Decal>(track);
+		if (!decal) {
+			continue;
+		}
+		Ref<StandardMaterial3D> receiver;
+		receiver.instantiate();
+		receiver->set_albedo(Color(0.55, 0.54, 0.52));
+		receiver->set_roughness(0.86);
+		Ref<PlaneMesh> plane;
+		plane.instantiate();
+		const real_t extent = MAX(decal->get_size().x, decal->get_size().z) * 2.4;
+		plane->set_size(Vector2(extent, extent));
+		plane->set_material(receiver);
+		MeshInstance3D *surface = memnew(MeshInstance3D);
+		surface->set_name("DecalPreviewSurface");
+		surface->set_mesh(plane);
+		surface->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		decal->add_child(surface);
+	}
+}
+
 void FPSStudioParticleEditorPlugin::_rebuild_preview() {
 	if (!preview_root || rebuilding_preview) {
 		return;
@@ -1434,6 +1468,7 @@ void FPSStudioParticleEditorPlugin::_rebuild_preview() {
 		}
 	}
 	clear_preview_transform_origin(preview_effect);
+	add_decal_preview_surfaces(preview_effect);
 	preview_root->add_child(preview_effect);
 
 	_update_preview_duration();
@@ -1459,7 +1494,7 @@ void FPSStudioParticleEditorPlugin::_rebuild_preview() {
 	_restart_preview_at(preview_time);
 	_set_preview_playing(preview_playing);
 	if (new_document) {
-		_frame_preview();
+		_on_reset_view_pressed();
 	}
 	_update_time_label();
 	rebuilding_preview = false;
@@ -1867,7 +1902,17 @@ void FPSStudioParticleEditorPlugin::_build_texture_type_list() {
 			settings.time = 0.35f;
 			settings.quality = 0;
 			VFXTextureGenerator::apply_type_defaults(settings);
-			Ref<Image> thumbnail = render_vfx_texture_frame(settings, 48);
+			const bool decal = category == "Decals";
+			Ref<Image> thumbnail = render_vfx_texture_frame(settings, decal ? 128 : 64);
+			if (decal) {
+				// Dark cavities disappear against the editor theme. Give the
+				// gallery the same neutral backing as the Auto preview.
+				Ref<Image> backing = Image::create_empty(128, 128, false, Image::FORMAT_RGBA8);
+				backing->fill(Color(0.54, 0.54, 0.54));
+				backing->blend_rect(thumbnail, Rect2i(0, 0, 128, 128), Point2i());
+				backing->resize(48, 48, Image::INTERPOLATE_LANCZOS);
+				thumbnail = backing;
+			}
 			TreeItem *item = texture_generator_type_tree->create_item(category_item);
 			item->set_text(0, String::utf8(info->name));
 			item->set_tooltip_text(0, String::utf8(info->description));
@@ -1909,7 +1954,21 @@ void FPSStudioParticleEditorPlugin::_select_texture_type(int p_type, bool p_rese
 	if (!info) {
 		return;
 	}
+	const bool was_impact = texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE;
 	texture_generator_type = p_type;
+	if (p_type == VFXTextureGenerator::TYPE_BULLET_HOLE && !was_impact) {
+		texture_generator_maps->select(MAP_COLOR_NORMAL);
+		texture_generator_preview_map->select(MAP_COLOR);
+		texture_generator_output->select(texture_generator_output->get_item_index(VFX_TEXTURE_OUTPUT_STILL));
+		texture_generator_animate->set_pressed_no_signal(false);
+		_update_texture_map_controls();
+	} else if (was_impact && p_type != VFXTextureGenerator::TYPE_BULLET_HOLE && texture_generator_maps->get_selected_id() == MAP_COLOR_NORMAL) {
+		texture_generator_maps->select(MAP_COLOR);
+		_update_texture_map_controls();
+	}
+	if (texture_generator_background->get_selected() == 5) {
+		_on_texture_generator_background_selected(5);
+	}
 	const bool splash = p_type == VFXTextureGenerator::TYPE_WATER_SPLASH;
 	const int splash_index = texture_generator_output->get_item_index(VFX_TEXTURE_OUTPUT_SPLASH);
 	if (!splash && texture_generator_output->get_selected_id() == VFX_TEXTURE_OUTPUT_SPLASH) {
@@ -1982,7 +2041,26 @@ void FPSStudioParticleEditorPlugin::_rebuild_texture_param_controls() {
 	if (!info) {
 		return;
 	}
+	const int surface = VFXTextureGenerator::find_param(info, "surface");
+	if (surface >= 0 && texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE) {
+		Label *surface_label = memnew(Label);
+		surface_label->set_text(TTR("Surface"));
+		texture_generator_param_grid->add_child(surface_label);
+		OptionButton *choice = memnew(OptionButton);
+		choice->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+		for (int i = 0; i < VFXTextureGenerator::SURFACE_COUNT; i++) {
+			choice->add_item(String::utf8(VFXTextureGenerator::get_impact_surface_name(i)), i);
+		}
+		choice->select(int(texture_generator_params[surface] + 0.5f));
+		choice->set_tooltip_text(String::utf8(info->params[surface].tooltip));
+		choice->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_impact_surface_selected));
+		texture_generator_param_grid->add_child(choice);
+	}
 	for (int i = 0; i < info->param_count; i++) {
+		if (i == surface && texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE) {
+			texture_generator_param_sliders.push_back(nullptr);
+			continue;
+		}
 		const VFXTextureGenerator::ParamInfo &param = info->params[i];
 		Label *label = memnew(Label);
 		label->set_text(String::utf8(param.label));
@@ -2038,13 +2116,25 @@ VFXTextureGenerator::Settings FPSStudioParticleEditorPlugin::_make_texture_setti
 	return settings;
 }
 
+bool FPSStudioParticleEditorPlugin::_includes_map(int p_mode, int p_channel) {
+	return p_mode == p_channel || p_mode == MAP_ALL || (p_mode == MAP_COLOR_NORMAL && p_channel != MAP_EMISSION);
+}
+
 void FPSStudioParticleEditorPlugin::_update_texture_map_controls() {
 	const int mode = texture_generator_maps->get_selected_id();
-	const bool emission = mode == MAP_EMISSION || mode == MAP_ALL;
-	texture_generator_preview_map->set_visible(mode == MAP_ALL);
+	const bool emission = _includes_map(mode, MAP_EMISSION);
+	texture_generator_preview_map->set_visible(mode >= MAP_ALL);
+	texture_generator_preview_map->set_item_disabled(MAP_EMISSION, !emission);
+	if (!emission && texture_generator_preview_map->get_selected_id() == MAP_EMISSION) {
+		texture_generator_preview_map->select(MAP_COLOR);
+	}
 	texture_generator_emission_threshold_row->set_visible(emission);
 	texture_generator_emission_energy_row->set_visible(emission);
-	texture_generator_apply_button->set_text(mode == MAP_ALL ? TTR("Apply 3 Maps to Emitter") : TTR("Apply to Emitter"));
+	if (mode == MAP_COLOR_NORMAL) {
+		texture_generator_apply_button->set_text(TTR("Apply Color + Normal"));
+	} else {
+		texture_generator_apply_button->set_text(mode == MAP_ALL ? TTR("Apply 3 Maps to Emitter") : TTR("Apply to Emitter"));
+	}
 }
 
 void FPSStudioParticleEditorPlugin::_on_texture_maps_selected(int p_index) {
@@ -2161,6 +2251,30 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_processing_value_chang
 	_regenerate_texture(true);
 }
 
+void FPSStudioParticleEditorPlugin::_on_impact_surface_selected(int p_surface) {
+	if (texture_generator_type != VFXTextureGenerator::TYPE_BULLET_HOLE || p_surface < 0 || p_surface >= VFXTextureGenerator::SURFACE_COUNT) {
+		return;
+	}
+	VFXTextureGenerator::Settings settings;
+	VFXTextureGenerator::apply_impact_surface(settings, p_surface);
+	texture_generator_syncing_ui = true;
+	const int angle = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(texture_generator_type), "obliquity");
+	for (int i = 0; i < texture_generator_param_sliders.size(); i++) {
+		if (i == angle) {
+			continue;
+		}
+		texture_generator_params[i] = settings.params[i];
+		if (texture_generator_param_sliders[i]) {
+			texture_generator_param_sliders[i]->set_value_no_signal(settings.params[i]);
+		}
+	}
+	texture_generator_color_a->set_pick_color(vfx_color_from_array(settings.color_a));
+	texture_generator_color_b->set_pick_color(vfx_color_from_array(settings.color_b));
+	texture_generator_syncing_ui = false;
+	_invalidate_texture_export();
+	_regenerate_texture(true);
+}
+
 void FPSStudioParticleEditorPlugin::_on_texture_generator_param_changed(double p_value, int p_index) {
 	if (p_index < 0 || p_index >= VFXTextureGenerator::MAX_PARAMS) {
 		return;
@@ -2210,7 +2324,9 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_background_selected(in
 		return;
 	}
 	static const Color backgrounds[] = { Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0), Color(0.18, 0.18, 0.19), Color(0.5, 0.5, 0.5), Color(1.0, 1.0, 1.0) };
-	const int index = CLAMP(p_index, 0, 4);
+	const VFXTextureGenerator::TypeInfo *info = VFXTextureGenerator::get_type_info(texture_generator_type);
+	const bool decal = info && String::utf8(info->category) == "Decals";
+	const int index = p_index == 5 ? (decal ? 3 : 1) : CLAMP(p_index, 0, 4);
 	texture_generator_checker->set_visible(index == 0);
 	Ref<StyleBoxFlat> style;
 	style.instantiate();
@@ -2312,7 +2428,7 @@ bool FPSStudioParticleEditorPlugin::_save_texture_recipe(const String &p_path, i
 	recipe->set_value("post", "alpha_threshold", texture_generator_alpha_threshold->get_value());
 	recipe->set_value("post", "alpha_blur", texture_generator_alpha_blur->get_value());
 	const int mode = texture_generator_maps->get_selected_id();
-	const int channel = p_channel >= 0 ? p_channel : (mode == MAP_ALL ? MAP_COLOR : mode);
+	const int channel = p_channel >= 0 ? p_channel : (mode >= MAP_ALL ? MAP_COLOR : mode);
 	recipe->set_value("post", "normal_map", channel == MAP_NORMAL); // Legacy readers.
 	recipe->set_value("post", "map_channel", channel);
 	recipe->set_value("post", "map_output", channel == MAP_COLOR ? mode : channel);
@@ -2402,9 +2518,10 @@ bool FPSStudioParticleEditorPlugin::_load_texture_recipe(const String &p_path, b
 	texture_generator_toon_light->set_value_no_signal(real_t(recipe->get_value(post, "toon_light", 0.85)));
 	texture_generator_alpha_threshold->set_value_no_signal(real_t(recipe->get_value(post, "alpha_threshold", 0.0)));
 	texture_generator_alpha_blur->set_value_no_signal(real_t(recipe->get_value(post, "alpha_blur", 0.0)));
-	const int legacy_mode = bool(recipe->get_value(post, "normal_map", false)) ? MAP_NORMAL : MAP_COLOR;
+	const int default_mode = type == VFXTextureGenerator::TYPE_BULLET_HOLE ? MAP_COLOR_NORMAL : MAP_COLOR;
+	const int legacy_mode = bool(recipe->get_value(post, "normal_map", false)) ? MAP_NORMAL : default_mode;
 	const int mode = int(recipe->get_value(post, "map_output", legacy_mode));
-	texture_generator_maps->select(mode >= MAP_COLOR && mode <= MAP_ALL ? mode : legacy_mode);
+	texture_generator_maps->select(mode >= MAP_COLOR && mode <= MAP_COLOR_NORMAL ? mode : legacy_mode);
 	texture_generator_preview_map->select(MAP_COLOR);
 	texture_generator_emission_threshold->set_value_no_signal(double(recipe->get_value(post, "emission_threshold", 0.4)));
 	texture_generator_emission_energy->set_value_no_signal(double(recipe->get_value(post, "emission_energy", 1.0)));
@@ -2453,7 +2570,7 @@ String FPSStudioParticleEditorPlugin::_get_auto_texture_path() const {
 	const String emitter_name = emitter ? String(emitter->get_name()).to_snake_case() : String("emitter");
 	const int mode = texture_generator_maps->get_selected_id();
 	const String base = directory.path_join(vformat("%s_%s", effect_name, emitter_name).validate_filename());
-	if (mode != MAP_ALL) {
+	if (mode < MAP_ALL) {
 		return base + _map_suffix(mode) + ".png";
 	}
 	// Reimport replaces cached textures in place, defeating Undo. Give each
@@ -2462,6 +2579,9 @@ String FPSStudioParticleEditorPlugin::_get_auto_texture_path() const {
 		const String candidate = index == 1 ? base : base + "_" + itos(index);
 		bool available = true;
 		for (int i = 0; i < MAP_ALL; i++) {
+			if (!_includes_map(mode, i)) {
+				continue;
+			}
 			const String stem = candidate + _map_suffix(i);
 			if (FileAccess::exists(stem + ".png") || FileAccess::exists(stem + ".vfx.cfg")) {
 				available = false;
@@ -2494,11 +2614,11 @@ bool FPSStudioParticleEditorPlugin::_export_generated_texture(const String &p_pa
 	// Validate the whole group before touching any existing file. The file
 	// dialog only asks about overwriting the explicitly selected PNG.
 	for (int i = 0; i < MAP_ALL; i++) {
-		if (mode != MAP_ALL && i != mode) {
+		if (!_includes_map(mode, i)) {
 			continue;
 		}
 		ERR_FAIL_COND_V(generated_images[i].is_null(), false);
-		const bool companion = mode == MAP_ALL && i != MAP_COLOR;
+		const bool companion = mode >= MAP_ALL && i != MAP_COLOR;
 		paths[i] = companion ? p_path.get_basename() + _map_suffix(i) + ".png" : p_path;
 		const String recipe_path = paths[i].get_basename() + ".vfx.cfg";
 		bool conflict = companion && (FileAccess::exists(paths[i]) || FileAccess::exists(recipe_path));
@@ -2598,7 +2718,11 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_apply_pressed() {
 		}
 	}
 	if (_apply_generated_texture() && texture_generator_status) {
-		texture_generator_status->set_text(mode == MAP_ALL ? TTR("Applied color, normal and emission maps.") : vformat(TTR("Applied %s to the selected emitter."), generated_texture_path.get_file()));
+		if (mode >= MAP_ALL) {
+			texture_generator_status->set_text(mode == MAP_ALL ? TTR("Applied color, normal and emission maps.") : TTR("Applied color and normal maps."));
+		} else {
+			texture_generator_status->set_text(vformat(TTR("Applied %s."), generated_texture_path.get_file()));
+		}
 	}
 }
 
@@ -2650,7 +2774,8 @@ void FPSStudioParticleEditorPlugin::_on_texture_save_path_selected(const String 
 		texture_generator_apply_button->set_disabled(_get_edited_emitter() == nullptr);
 	}
 	if (texture_generator_status) {
-		const String message = texture_generator_maps->get_selected_id() == MAP_ALL ? TTR("Exported %s and its normal and emission maps.") : TTR("Exported: %s");
+		const int mode = texture_generator_maps->get_selected_id();
+		const String message = mode == MAP_ALL ? TTR("Exported %s and its normal and emission maps.") : (mode == MAP_COLOR_NORMAL ? TTR("Exported %s and its normal map.") : TTR("Exported: %s"));
 		texture_generator_status->set_text(vformat(message, path.get_file()));
 	}
 	callable_mp(this, &FPSStudioParticleEditorPlugin::_show_texture_generator_after_export).call_deferred();
@@ -2823,8 +2948,8 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 	const int frame_count = grid.x * grid.y;
 	const double duration = frame_count > 1 ? texture_generator_duration->get_value() : 1.0;
 	const int mode = texture_generator_maps->get_selected_id();
-	const bool combined = mode == MAP_ALL && !p_preview_only;
-	const int channel = mode == MAP_ALL ? (combined ? MAP_NORMAL : texture_generator_preview_map->get_selected_id()) : mode;
+	const bool combined = mode >= MAP_ALL && !p_preview_only;
+	const int channel = mode >= MAP_ALL ? (combined ? MAP_NORMAL : texture_generator_preview_map->get_selected_id()) : mode;
 	VFXTextureGenerator::Settings base = _make_texture_settings(texture_generator_time_value, texture_generator_time_value / duration, 1);
 	base.output_normal = channel == MAP_NORMAL && VFXTextureGenerator::has_height_normal(base.type);
 	base.output_emission = channel == MAP_EMISSION;
@@ -2885,14 +3010,14 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 	for (int i = 0; i < MAP_ALL; i++) {
 		generated_images[i].unref();
 		generated_maps[i].unref();
-		if (combined || i == channel) {
+		if (_includes_map(mode, i)) {
 			generated_images[i] = Image::create_empty(grid.x * frame_size, grid.y * frame_size, false, Image::FORMAT_RGBA8);
 		}
 	}
 	for (int frame_index = 0; frame_index < frame_count; frame_index++) {
 		const VFXTextureGenerator::Settings settings = frame_count > 1 ? sample_sheet_frame(base, frame_index, frame_count, duration) : base;
 		Ref<Image> tiles[MAP_ALL];
-		tiles[channel] = render_vfx_texture_frame(settings, frame_size, combined ? &tiles[MAP_COLOR] : nullptr, combined ? &tiles[MAP_EMISSION] : nullptr);
+		tiles[channel] = render_vfx_texture_frame(settings, frame_size, combined ? &tiles[MAP_COLOR] : nullptr, mode == MAP_ALL ? &tiles[MAP_EMISSION] : nullptr);
 		const Point2i origin((frame_index % grid.x) * frame_size, (frame_index / grid.x) * frame_size);
 		for (int i = 0; i < MAP_ALL; i++) {
 			if (tiles[i].is_null()) {
@@ -2924,12 +3049,27 @@ bool FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		EditorUndoRedoManager *decal_undo = get_undo_redo();
 		decal_undo->create_action_for_history(TTR("Apply Generated Decal Maps"), EditorUndoRedoManager::GLOBAL_HISTORY);
 		decal_undo->force_fixed_history();
+		// The two default projectors are two metres wide. Fit only an
+		// untouched, blank decal and preserve any size the artist chose.
+		const Vector3 old_size = decal->get_size();
+		const bool fit_hole = texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE && generated_maps[MAP_COLOR].is_valid() &&
+				decal->get_texture(Decal::TEXTURE_ALBEDO).is_null() && (old_size == Vector3(2, 1, 2) || old_size == Vector3(2, 2, 2));
+		if (fit_hole) {
+			const int index = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(texture_generator_type), "surface");
+			decal_undo->add_do_property(decal, "size", FPSParticlePresets::get_bullet_hole_size(int(texture_generator_params[index])));
+			decal_undo->add_undo_property(decal, "size", old_size);
+		}
 		const StringName properties[MAP_ALL] = { "texture_albedo", "texture_normal", "texture_emission" };
 		for (int i = 0; i < MAP_ALL; i++) {
 			if (generated_maps[i].is_valid()) {
 				decal_undo->add_do_property(decal, properties[i], generated_maps[i]);
 				decal_undo->add_undo_property(decal, properties[i], decal->get(properties[i]));
 			}
+		}
+		if (texture_generator_maps->get_selected_id() == MAP_COLOR_NORMAL && texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE && decal->get_texture(Decal::TEXTURE_EMISSION).is_valid()) {
+			// A previous luminous decal must not shine through the new crater.
+			decal_undo->add_do_property(decal, "texture_emission", Ref<Texture2D>());
+			decal_undo->add_undo_property(decal, "texture_emission", decal->get_texture(Decal::TEXTURE_EMISSION));
 		}
 		if (generated_maps[MAP_EMISSION].is_valid()) {
 			decal_undo->add_do_property(decal, "emission_energy", texture_generator_emission_energy->get_value());
@@ -2938,6 +3078,9 @@ bool FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		decal_undo->add_do_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		decal_undo->add_undo_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		decal_undo->commit_action(); // The history callback refreshes the UI.
+		if (fit_hole) {
+			_frame_preview();
+		}
 		return true;
 	}
 	GPUParticles3D *gpu = Object::cast_to<GPUParticles3D>(emitter);
@@ -3091,7 +3234,7 @@ Ref<Texture2D> FPSStudioParticleEditorPlugin::_bake_preset_texture(const VFXText
 	if (atlas->save_png(path) != OK) {
 		return Ref<Texture2D>();
 	}
-	ensure_vfx_texture_import_settings(path);
+	ensure_vfx_texture_import_settings(path, p_settings.output_normal);
 	EditorFileSystem::get_singleton()->update_file(path);
 	Vector<String> files;
 	files.push_back(path);
@@ -3113,6 +3256,11 @@ Ref<Texture2D> FPSStudioParticleEditorPlugin::_bake_preset_texture(const VFXText
 	recipe->set_value("generator", "rotation", double(p_settings.rotation_degrees));
 	recipe->set_value("generator", "exposure", double(p_settings.exposure));
 	recipe->set_value("generator", "opacity", double(p_settings.opacity));
+	if (p_settings.type == VFXTextureGenerator::TYPE_BULLET_HOLE) {
+		recipe->set_value("post", "normal_map", p_settings.output_normal);
+		recipe->set_value("post", "map_channel", p_settings.output_normal ? int(MAP_NORMAL) : int(MAP_COLOR));
+		recipe->set_value("post", "map_output", p_settings.output_normal ? int(MAP_NORMAL) : int(MAP_COLOR_NORMAL));
+	}
 	const VFXTextureGenerator::TypeInfo *info = VFXTextureGenerator::get_type_info(p_settings.type);
 	if (info) {
 		for (int i = 0; i < info->param_count; i++) {
@@ -3125,13 +3273,16 @@ Ref<Texture2D> FPSStudioParticleEditorPlugin::_bake_preset_texture(const VFXText
 
 // Script / tool API: writes a preset as an effect scene, with its textures and
 // sounds baked into the project like the Library does.
-Error FPSStudioParticleEditorPlugin::bake_preset_scene(int p_preset, const String &p_path) {
+Error FPSStudioParticleEditorPlugin::bake_preset_scene(int p_preset, const String &p_path, bool p_include_sounds) {
 	ERR_FAIL_INDEX_V(p_preset, FPSParticlePresets::PRESET_MAX, ERR_INVALID_PARAMETER);
 	Vector<FPSParticlePresets::TextureRequest> textures;
 	ParticleEffect3D *effect = FPSParticlePresets::create_preset(p_preset, textures);
 	ERR_FAIL_NULL_V(effect, FAILED);
-	_apply_preset_textures(textures, true);
-	_apply_preset_sounds(effect, true);
+	if (!_apply_preset_textures(textures, true)) {
+		memdelete(effect);
+		return ERR_CANT_CREATE;
+	}
+	_apply_preset_sounds(effect, p_include_sounds);
 	set_scene_subtree_owners(effect, effect);
 	Ref<PackedScene> packed_scene;
 	packed_scene.instantiate();
@@ -3141,6 +3292,68 @@ Error FPSStudioParticleEditorPlugin::bake_preset_scene(int p_preset, const Strin
 		error = ResourceSaver::save(packed_scene, p_path);
 	}
 	return error;
+}
+
+Error FPSStudioParticleEditorPlugin::bake_impact_table(const String &p_path, bool p_include_sounds) {
+	if (!p_path.begins_with("res://") || p_path.get_extension().to_lower() != "tres" || p_path.simplify_path() != p_path) {
+		return ERR_INVALID_PARAMETER;
+	}
+	// Preflight every destination. A new table must never overwrite an
+	// effect the artist has already tuned or another table's dependencies.
+	const String directory = p_path.get_basename();
+	if (FileAccess::exists(p_path) || FileAccess::exists(directory) || DirAccess::exists(directory)) {
+		return ERR_ALREADY_EXISTS;
+	}
+	const Error mkdir_error = EditorFileSystem::get_singleton()->make_dir_recursive(directory);
+	if (mkdir_error != OK) {
+		return mkdir_error;
+	}
+	static constexpr int presets[] = {
+		FPSParticlePresets::PRESET_BULLET_IMPACT, FPSParticlePresets::PRESET_IMPACT_SPARKS,
+		FPSParticlePresets::PRESET_WOOD_IMPACT, FPSParticlePresets::PRESET_BRICK_IMPACT,
+		FPSParticlePresets::PRESET_PLASTER_IMPACT, FPSParticlePresets::PRESET_STONE_IMPACT,
+	};
+	static_assert(sizeof(presets) / sizeof(presets[0]) == VFXTextureGenerator::SURFACE_COUNT);
+	Ref<ParticleImpactTable> table;
+	table.instantiate();
+	table->set_surface_offset(0.003);
+	Dictionary effects;
+	for (int i = 0; i < VFXTextureGenerator::SURFACE_COUNT; i++) {
+		const String key = String::utf8(VFXTextureGenerator::get_impact_surface_name(i)).to_lower();
+		const String path = directory.path_join(key + ".tscn");
+		const Error error = bake_preset_scene(presets[i], path, p_include_sounds);
+		if (error != OK) {
+			return error;
+		}
+		EditorFileSystem::get_singleton()->update_file(path);
+		Ref<PackedScene> scene = ResourceLoader::load(path, "PackedScene");
+		if (scene.is_null()) {
+			return ERR_CANT_OPEN;
+		}
+		effects[StringName(key)] = scene;
+		if (i == VFXTextureGenerator::SURFACE_CONCRETE) {
+			table->set_default_effect(scene);
+		}
+	}
+	table->set_effects(effects);
+	const Error result = ResourceSaver::save(table, p_path);
+	if (result == OK) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+	return result;
+}
+
+void FPSStudioParticleEditorPlugin::_on_impact_table_path_selected(const String &p_path) {
+	const String path = p_path.get_extension().to_lower() == "tres" ? p_path : p_path + ".tres";
+	const bool sounds = impact_table_dialog->get_selected_options().get(TTR("Include Preset Sounds"), true);
+	const Error result = bake_impact_table(path, sounds);
+	if (result == ERR_ALREADY_EXISTS) {
+		EditorNode::get_singleton()->show_warning(TTR("A table or folder with that name already exists. Choose a new name to keep your existing effects."));
+	} else if (result != OK) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Could not create %s (error %d). Check the output folder for partially saved effects."), path, result));
+	} else {
+		EditorToaster::get_singleton()->popup_str(vformat(TTR("Created %s and six impact scenes. Use the surface metadata on your colliders."), path));
+	}
 }
 
 void FPSStudioParticleEditorPlugin::_create_preset_document(int p_preset) {
@@ -3197,7 +3410,8 @@ void FPSStudioParticleEditorPlugin::_apply_preset_sounds(Node *p_node, bool p_ba
 	}
 }
 
-void FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParticlePresets::TextureRequest> &p_textures, bool p_bake) {
+bool FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParticlePresets::TextureRequest> &p_textures, bool p_bake) {
+	bool complete = true;
 	for (const FPSParticlePresets::TextureRequest &request : p_textures) {
 		Ref<Texture2D> texture;
 		if (p_bake) {
@@ -3210,16 +3424,18 @@ void FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParti
 				texture = ResourceLoader::load(path, "Texture2D");
 			}
 			if (texture.is_null()) {
-				Ref<Image> atlas = render_preset_texture_atlas(request.settings, MIN(request.resolution, request.columns > 1 ? 256 : 128), request.columns, request.sheet_duration);
+				Ref<Image> atlas = render_preset_texture_atlas(request.settings, MIN(request.resolution, request.columns > 1 ? 384 : 192), request.columns, request.sheet_duration);
 				if (atlas.is_valid()) {
 					texture = ImageTexture::create_from_image(atlas);
 				}
 			}
 		}
+		if (texture.is_null()) {
+			complete = false;
+			continue;
+		}
 		if (Decal *decal = Object::cast_to<Decal>(request.emitter)) {
-			if (texture.is_valid()) {
-				decal->set_texture(Decal::TEXTURE_ALBEDO, texture);
-			}
+			decal->set_texture(request.settings.output_normal ? Decal::TEXTURE_NORMAL : Decal::TEXTURE_ALBEDO, texture);
 			continue;
 		}
 		Ref<Material> material = FPSParticleModuleStack::get_draw_material(request.emitter);
@@ -3227,10 +3443,8 @@ void FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParti
 		if (ShaderMaterial *shader_material = Object::cast_to<ShaderMaterial>(material.ptr())) {
 			// Preset shader materials (e.g. clipped at the water surface)
 			// take the texture as their albedo_texture uniform.
-			if (texture.is_valid()) {
-				shader_material->set_shader_parameter("albedo_texture", texture);
-				shader_material->set_shader_parameter("anim_frames", MAX(1, request.columns));
-			}
+			shader_material->set_shader_parameter("albedo_texture", texture);
+			shader_material->set_shader_parameter("anim_frames", MAX(1, request.columns));
 			// The shader picks the frame from the particle's animation value:
 			// random variants get a fixed random offset, sheets play over life.
 			if (request.columns > 1) {
@@ -3248,7 +3462,7 @@ void FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParti
 			}
 			continue;
 		}
-		if (texture.is_null() || !base_material) {
+		if (!base_material) {
 			continue;
 		}
 		base_material->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, texture);
@@ -3286,6 +3500,7 @@ void FPSStudioParticleEditorPlugin::_apply_preset_textures(const Vector<FPSParti
 			}
 		}
 	}
+	return complete;
 }
 
 // ---------------------------------------------------------------------------
@@ -3300,7 +3515,7 @@ static String get_effect_thumbnail_cache_path(const String &p_path) {
 // Preset thumbnails are cached on disk per project (presets reuse the
 // project's baked textures), keyed by the editor build so a new build with
 // changed presets renders them again once, in the background.
-static constexpr int PRESET_THUMBNAIL_VERSION = 2;
+static constexpr int PRESET_THUMBNAIL_VERSION = 3;
 
 static String get_preset_thumbnail_cache_path(int p_preset) {
 	const String build = String(GODOT_VERSION_HASH).left(12) + "_" + itos(PRESET_THUMBNAIL_VERSION);
@@ -3420,6 +3635,24 @@ static void frame_library_effect(Node *p_effect, Camera3D *p_camera, double &r_s
 			}
 		}
 	}
+	// Frame the mark instead of several metres of spark trajectories.
+	// Keep the burst in the hover animation, but capture the still once
+	// the initial flash clears and the mark is readable.
+	for (Node *track : tracks) {
+		Decal *decal = Object::cast_to<Decal>(track);
+		if (!decal || (has_bounds && decal->get_name() != SNAME("BulletHole"))) {
+			continue;
+		}
+		const Transform3D pose = decal->get_global_transform();
+		const real_t span = MAX(decal->get_size().x * pose.basis.get_column(0).length(), decal->get_size().z * pose.basis.get_column(2).length());
+		const Basis axes = pose.basis.orthonormalized();
+		const Vector3 direction = (axes.get_column(1) + axes.get_column(2) * 0.44).normalized();
+		p_camera->look_at_from_position(pose.origin + direction * MAX(real_t(0.1), span * 1.42), pose.origin, -axes.get_column(2));
+		p_camera->set_far(MAX(real_t(100.0), span * 8));
+		r_shot_time = ParticleEffect3D::get_emitter_delay(decal) + 0.38;
+		r_play_length = MAX(1.6, r_shot_time + 0.8);
+		return;
+	}
 	// Long events (a 12 s bullet hole decal) must not push the shot past the
 	// particles: take it early in the particles' life.
 	r_shot_time = infinite ? max_start + max_lifetime * 0.9 : duration * 0.33;
@@ -3444,7 +3677,7 @@ void FPSStudioParticleEditorPlugin::_ensure_thumbnail_viewport() {
 	}
 	thumbnail_viewport = memnew(SubViewport);
 	thumbnail_viewport->set_name("ParticleThumbnailViewport");
-	thumbnail_viewport->set_size(Vector2i(128, 128));
+	thumbnail_viewport->set_size(Vector2i(192, 192));
 	thumbnail_viewport->set_use_own_world_3d(true);
 	thumbnail_viewport->set_transparent_background(false);
 	thumbnail_viewport->set_update_mode(SubViewport::UPDATE_DISABLED);
@@ -3467,7 +3700,7 @@ enum AssetPreviewKind {
 };
 
 // Bump to render every Content Browser thumbnail again.
-static constexpr int ASSET_THUMBNAIL_VERSION = 2;
+static constexpr int ASSET_THUMBNAIL_VERSION = 3;
 
 static bool is_level_scene_path(const String &p_path) {
 	const String lower = p_path.to_lower();
@@ -3628,6 +3861,7 @@ Node *FPSStudioParticleEditorPlugin::_instantiate_library_effect(const String &p
 	strip_thumbnail_nodes(effect);
 	apply_preview_defaults(effect, preview_quad);
 	clear_preview_transform_origin(effect);
+	add_decal_preview_surfaces(effect);
 	return effect;
 }
 
@@ -4543,13 +4777,42 @@ void FPSStudioParticleEditorPlugin::_on_module_stack_property_edited(const Strin
 	module_stack_editing = false;
 }
 
-void FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture() {
+void FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture(int p_surface) {
 	Node *emitter = _get_edited_emitter();
 	if (!emitter || !texture_generator_dialog) {
 		return;
 	}
 	if (!texture_generator_thumbnails_ready) {
 		_build_texture_type_list();
+	}
+	if (Object::cast_to<Decal>(emitter) && p_surface >= 0 && p_surface < VFXTextureGenerator::SURFACE_COUNT) {
+		// The surface shortcut starts a new pair, independent of filters or
+		// atlas settings left over from the previous effect.
+		_select_texture_type(VFXTextureGenerator::TYPE_BULLET_HOLE, true);
+		texture_generator_syncing_ui = true;
+		texture_generator_maps->select(MAP_COLOR_NORMAL);
+		texture_generator_preview_map->select(MAP_COLOR);
+		texture_generator_output->select(texture_generator_output->get_item_index(VFX_TEXTURE_OUTPUT_STILL));
+		texture_generator_animate->set_pressed_no_signal(false);
+		texture_generator_resolution->select(2);
+		texture_generator_polar->set_pressed_no_signal(false);
+		texture_generator_toon->set_pressed_no_signal(false);
+		texture_generator_alpha_preview->set_pressed_no_signal(false);
+		texture_generator_alpha_threshold->set_value_no_signal(0);
+		texture_generator_alpha_blur->set_value_no_signal(0);
+		texture_generator_normal_height_scale->set_value_no_signal(3.0);
+		texture_generator_opacity->set_value_no_signal(1.0);
+		texture_generator_rotation->set_value_no_signal(0.0);
+		texture_generator_shadows_tint->set_pick_color(Color(1, 1, 1));
+		texture_generator_midtones_tint->set_pick_color(Color(1, 1, 1));
+		texture_generator_highlights_tint->set_pick_color(Color(1, 1, 1));
+		texture_generator_syncing_ui = false;
+		_update_texture_map_controls();
+		_update_texture_time_controls();
+		_on_impact_surface_selected(p_surface);
+		_rebuild_texture_param_controls();
+		_show_texture_generator();
+		return;
 	}
 	// Continue editing the recipe saved next to the emitter's current texture.
 	Ref<Texture2D> texture;
@@ -4559,9 +4822,9 @@ void FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture() {
 		// Start a decal track on a decal type.
 		const VFXTextureGenerator::TypeInfo *current = VFXTextureGenerator::get_type_info(texture_generator_type);
 		if (!current || String::utf8(current->category) != "Decals") {
-			_select_texture_type(VFXTextureGenerator::TYPE_SCORCH, true);
+			_select_texture_type(VFXTextureGenerator::TYPE_BULLET_HOLE, true);
 		}
-		texture_generator_maps->select(MAP_COLOR);
+		texture_generator_maps->select(texture_generator_type == VFXTextureGenerator::TYPE_BULLET_HOLE ? MAP_COLOR_NORMAL : MAP_COLOR);
 		_update_texture_map_controls();
 	} else {
 		Ref<Material> material = FPSParticleModuleStack::get_draw_material(emitter);
@@ -5059,6 +5322,10 @@ void FPSStudioParticleEditorPlugin::_update_library_menu() {
 		if (category != current_category) {
 			current_category = category;
 			popup->add_separator(TTR(category));
+			if (category == "Impacts") {
+				popup->add_item(TTR("Create Impact Table..."), PARTICLE_LIBRARY_IMPACT_TABLE);
+				popup->set_item_tooltip(-1, TTR("Save a ParticleImpactTable with six surface effects and concrete as the fallback."));
+			}
 		}
 		popup->add_item(FPSParticlePresets::get_preset_name(preset), PARTICLE_LIBRARY_PRESET_BASE + preset);
 		if (!library_hover_preview_enabled()) { // The hover preview shows the description.
@@ -5095,7 +5362,10 @@ void FPSStudioParticleEditorPlugin::_update_library_menu() {
 }
 
 void FPSStudioParticleEditorPlugin::_on_library_menu_id(int p_id) {
-	if (p_id == PARTICLE_LIBRARY_TOGGLE_PANEL) {
+	if (p_id == PARTICLE_LIBRARY_IMPACT_TABLE) {
+		impact_table_dialog->set_current_file("impact_table.tres");
+		impact_table_dialog->popup_file_dialog();
+	} else if (p_id == PARTICLE_LIBRARY_TOGGLE_PANEL) {
 		_set_panel_visible(PARTICLE_PANEL_LIBRARY, !(show_left_panel && show_library_panel));
 	} else if (p_id >= PARTICLE_LIBRARY_RECENT_BASE && p_id - PARTICLE_LIBRARY_RECENT_BASE < recent_effect_paths.size()) {
 		_open_library_entry(recent_effect_paths[p_id - PARTICLE_LIBRARY_RECENT_BASE]);
@@ -6257,6 +6527,19 @@ void FPSStudioParticleEditorPlugin::_frame_preview() {
 		Vector<Node *> tracks;
 		collect_tracks(root, tracks);
 		for (Node *track : tracks) {
+			if (Decal *decal = Object::cast_to<Decal>(track)) {
+				if (decal->get_name() == SNAME("BulletHole") || !bounds_valid) {
+					const Transform3D pose = decal->get_global_transform();
+					const Basis axes = pose.basis.orthonormalized();
+					const Vector3 direction = (axes.get_column(1) + axes.get_column(2) * 0.65).normalized();
+					preview_camera_target = pose.origin;
+					preview_camera_distance = CLAMP(MAX(decal->get_size().x, decal->get_size().z) * 2.2, 0.2, 48.0);
+					preview_camera_pitch = CLAMP(Math::asin(CLAMP(direction.y, -1.0, 1.0)), -1.5, 1.5);
+					preview_camera_yaw = Math::atan2(direction.x, direction.z);
+					_update_preview_camera();
+					return;
+				}
+			}
 			if (!Object::cast_to<Trail3D>(track)) {
 				continue;
 			}
@@ -7713,7 +7996,8 @@ void FPSStudioParticleEditorPlugin::_notification(int p_what) {
 
 void FPSStudioParticleEditorPlugin::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_emitter_name_changed"), &FPSStudioParticleEditorPlugin::_on_emitter_name_changed);
-	ClassDB::bind_method(D_METHOD("bake_preset_scene", "preset", "path"), &FPSStudioParticleEditorPlugin::bake_preset_scene);
+	ClassDB::bind_method(D_METHOD("bake_preset_scene", "preset", "path", "include_sounds"), &FPSStudioParticleEditorPlugin::bake_preset_scene, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("bake_impact_table", "path", "include_sounds"), &FPSStudioParticleEditorPlugin::bake_impact_table, DEFVAL(true));
 	// Opens an effect scene in the workspace (asks first when there are unsaved changes); for tools and tests.
 	ClassDB::bind_method(D_METHOD("open_effect", "path"), &FPSStudioParticleEditorPlugin::_request_load_particle_scene);
 	ClassDB::bind_method(D_METHOD("_on_effect_name_changed"), &FPSStudioParticleEditorPlugin::_on_effect_name_changed);
@@ -9038,7 +9322,8 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	module_stack_scroll = module_scroll;
 	module_stack = memnew(FPSParticleModuleStack);
 	module_stack->connect("property_edited", callable_mp(this, &FPSStudioParticleEditorPlugin::_on_module_stack_property_edited));
-	module_stack->connect("generate_texture_requested", callable_mp(this, &FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture));
+	module_stack->connect("generate_texture_requested", callable_mp(this, &FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture).bind(-1));
+	module_stack->connect("bullet_surface_selected", callable_mp(this, &FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture));
 	module_stack->connect("level_collision_requested", callable_mp(this, &FPSStudioParticleEditorPlugin::_bake_level_particle_collision));
 	module_scroll->add_child(module_stack);
 	properties_tabs = memnew(TabContainer);
@@ -9246,7 +9531,7 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	texture_generator_preview_map->add_item(TTR("Color"), MAP_COLOR);
 	texture_generator_preview_map->add_item(TTR("Normal"), MAP_NORMAL);
 	texture_generator_preview_map->add_item(TTR("Emission"), MAP_EMISSION);
-	texture_generator_preview_map->set_tooltip_text(TTR("Preview one map. Export and Apply still use all three."));
+	texture_generator_preview_map->set_tooltip_text(TTR("Preview one channel. Export and Apply use all selected maps."));
 	texture_generator_preview_map->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_preview_map_selected));
 	texture_preview_header->add_child(texture_generator_preview_map);
 	texture_generator_show_sheet = memnew(Button);
@@ -9262,7 +9547,8 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	texture_generator_background->add_item(TTR("Dark"));
 	texture_generator_background->add_item(TTR("Gray"));
 	texture_generator_background->add_item(TTR("White"));
-	texture_generator_background->select(1);
+	texture_generator_background->add_item(TTR("Auto"));
+	texture_generator_background->select(5);
 	texture_generator_background->set_tooltip_text(TTR("Preview background. Emissive effects are usually judged on black, transparency on the checker."));
 	texture_generator_background->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_background_selected));
 	texture_preview_header->add_child(texture_generator_background);
@@ -9436,6 +9722,7 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	texture_generator_maps->add_item(TTR("Normal"), MAP_NORMAL);
 	texture_generator_maps->add_item(TTR("Emission"), MAP_EMISSION);
 	texture_generator_maps->add_item(TTR("Color + Normal + Emission"), MAP_ALL);
+	texture_generator_maps->add_item(TTR("Color + Normal"), MAP_COLOR_NORMAL);
 	texture_generator_maps->set_fit_to_longest_item(false);
 	texture_generator_maps->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
 	texture_generator_maps->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_maps_selected));
@@ -9554,6 +9841,15 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	_select_texture_type(texture_generator_type, true);
 	_on_texture_generator_background_selected(texture_generator_background->get_selected());
 	_update_texture_time_controls();
+	impact_table_dialog = memnew(EditorFileDialog);
+	impact_table_dialog->set_access(EditorFileDialog::ACCESS_RESOURCES);
+	impact_table_dialog->set_file_mode(EditorFileDialog::FILE_MODE_SAVE_FILE);
+	impact_table_dialog->set_title(TTR("Create Impact Table"));
+	impact_table_dialog->add_filter("*.tres", TTR("Particle Impact Table"));
+	impact_table_dialog->add_option(TTR("Include Preset Sounds"), Vector<String>(), true);
+	impact_table_dialog->connect("file_selected", callable_mp(this, &FPSStudioParticleEditorPlugin::_on_impact_table_path_selected));
+	add_child(impact_table_dialog);
+
 	texture_save_dialog = memnew(EditorFileDialog);
 	texture_save_dialog->set_access(EditorFileDialog::ACCESS_RESOURCES);
 	texture_save_dialog->set_file_mode(EditorFileDialog::FILE_MODE_SAVE_FILE);

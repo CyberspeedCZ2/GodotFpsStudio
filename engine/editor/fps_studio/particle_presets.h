@@ -56,6 +56,10 @@ enum Preset {
 	PRESET_DEBRIS_TRAILS,
 	PRESET_MELEE_SWING,
 	PRESET_ENERGY_SWIRL,
+	// Append to preserve the Library IDs used by existing projects.
+	PRESET_BRICK_IMPACT,
+	PRESET_PLASTER_IMPACT,
+	PRESET_STONE_IMPACT,
 	PRESET_MAX,
 };
 
@@ -76,6 +80,7 @@ struct TextureRequest {
 	bool random_frame = false; // Each particle shows one random frame (variants, no animation).
 };
 
+Vector3 get_bullet_hole_size(int p_surface);
 String get_preset_name(int p_preset);
 String get_preset_description(int p_preset);
 String get_preset_category(int p_preset);
