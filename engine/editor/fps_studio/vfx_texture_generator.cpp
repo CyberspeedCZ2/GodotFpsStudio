@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace VFXTextureGenerator {
 
@@ -334,6 +335,7 @@ struct TypeTable {
 			add_param(t, "density", "Density", 0.2f, 4.0f, 0.01f, 1.6f, "Optical density of the medium.");
 			add_param(t, "light_angle", "Light angle", -180.0f, 180.0f, 1.0f, 110.0f, "Direction of the key light that shades the smoke.");
 			add_param(t, "lifecycle", "Life cycle", 0.0f, 1.0f, 0.01f, 0.0f, "In sprite sheets: expand, cool down and turn to smoke over the animation.");
+			add_param(t, "embers", "Internal glow", 0.0f, 1.0f, 0.01f, 0.75f, "Hot gas illuminating the folds between cooler billows.");
 			push(t);
 		}
 		{
@@ -347,6 +349,7 @@ struct TypeTable {
 			add_param(t, "density", "Density", 0.2f, 4.0f, 0.01f, 1.6f, "Optical density of the medium.");
 			add_param(t, "light_angle", "Light angle", -180.0f, 180.0f, 1.0f, 110.0f, "Direction of the key light.");
 			add_param(t, "lifecycle", "Life cycle", 0.0f, 1.0f, 0.01f, 0.0f, "In sprite sheets: expand and cool down over the animation.");
+			add_param(t, "embers", "Internal glow", 0.0f, 1.0f, 0.01f, 0.75f, "Hot gas illuminating the folds between cooler billows.");
 			push(t);
 		}
 		{
@@ -359,6 +362,7 @@ struct TypeTable {
 			add_param(t, "intensity", "Intensity", 0.2f, 4.0f, 0.01f, 1.4f, "Brightness of the flame.");
 			add_param(t, "core", "Core heat", 0.0f, 1.0f, 0.01f, 0.55f, "Size of the bright inner core.");
 			add_param(t, "smoke", "Smoke", 0.0f, 1.0f, 0.01f, 0.0f, "Dark soot above the flame tips.");
+			add_param(t, "curl", "Flame curl", 0.0f, 1.0f, 0.01f, 0.72f, "Bend and split rising flame tongues with the flow.");
 			push(t);
 		}
 		{
@@ -372,6 +376,7 @@ struct TypeTable {
 			add_param(t, "light_angle", "Light angle", -180.0f, 180.0f, 1.0f, 120.0f, "Direction of the key light.");
 			add_param(t, "shadow", "Shadow", 0.0f, 1.0f, 0.01f, 0.75f, "Self-shadowing strength.");
 			add_param(t, "ambient", "Ambient", 0.0f, 1.0f, 0.01f, 0.2f, "Ambient light filling the shadows.");
+			add_param(t, "erosion", "Edge erosion", 0.0f, 1.0f, 0.01f, 0.68f, "Break the outer shell into translucent, drifting wisps.");
 			push(t);
 		}
 		{
@@ -590,7 +595,7 @@ struct TypeTable {
 			push(t);
 		}
 		{
-			TypeInfo t = make_type(TYPE_WATER_SPLASH, "Water Splash", "Shapes", "Splash of a drop hitting water or a wet floor, seen from the side: a thin crown with a lip and fingers, droplets flying off, an optional jet in the middle and a spreading puddle. In a sheet each row is one splash animation and the columns are its frames (8 columns x 4 rows: 4 random variants). Alpha is the water, colour its glint.", 0.62f, 0.74f, 0.86f, 1.0f, 1.0f, 1.0f, "Water color", "Glint color", false, false);
+			TypeInfo t = make_type(TYPE_WATER_SPLASH, "Water Splash", "Shapes", "Splash of a drop hitting water or a wet floor, seen from the side: a thin crown with a lip and fingers, droplets flying off, an optional jet in the middle and a spreading puddle. Choose Splash sheet for custom columns and rows. Pause on a row to apply that splash over the particle lifetime.", 0.62f, 0.74f, 0.86f, 1.0f, 1.0f, 1.0f, "Water color", "Glint color", false, false);
 			add_param(t, "frames", "Frames per splash", 2.0f, 16.0f, 1.0f, 8.0f, "Sheet columns: frames of one splash animation (the life cycle).");
 			add_param(t, "variants", "Variants", 1.0f, 16.0f, 1.0f, 4.0f, "Sheet rows: different random splashes.");
 			add_param(t, "crown_height", "Crown height", 0.1f, 1.0f, 0.01f, 0.6f, "Height of the crown sheet.");
@@ -854,6 +859,7 @@ struct ExplosionShape {
 	float fire;
 	float smoke;
 	float density;
+	float glow;
 	float life_fade;
 	float rise;
 	float ring_thickness; // > 0 for the ring variant.
@@ -890,6 +896,7 @@ ExplosionShape make_explosion_shape(const FrameContext &c, bool p_ring) {
 		e.density = param(c, 6);
 		lifecycle = param(c, 8);
 	}
+	e.glow = param(c, 9);
 	e.life_fade = 1.0f;
 	e.rise = 0.0f;
 	if (lifecycle > 0.0f) {
@@ -900,10 +907,13 @@ ExplosionShape make_explosion_shape(const FrameContext &c, bool p_ring) {
 			e.ring_thickness *= mixf(1.0f, 0.6f + 0.6f * expand, lifecycle);
 		}
 		// Burn for most of the first half, then cool into smoke.
-		const float cooling = std::pow(1.0f - life, 0.8f);
-		e.fire *= mixf(1.0f, minf(1.0f, cooling * 1.6f), lifecycle);
+		const float cooling = std::pow(1.0f - life, 0.75f);
+		e.fire *= mixf(1.0f, minf(1.0f, cooling * 1.6f) * (1.0f - smoothstepf(0.42f, 0.82f, life)), lifecycle);
 		e.smoke = mixf(e.smoke, minf(1.0f, e.smoke + std::pow(life, 1.5f) * 0.75f), lifecycle);
-		e.life_fade = mixf(1.0f, 1.0f - smoothstepf(0.7f, 1.0f, life), lifecycle);
+		// Reduce the optical thickness before the end. Fading only the
+		// last few dense samples would leave an opaque ball until it pops.
+		const float disperse = 1.0f - smoothstepf(0.48f, 1.0f, life);
+		e.life_fade = mixf(1.0f, disperse * disperse, lifecycle);
 		e.rise = life * 0.12f * lifecycle;
 	}
 	return e;
@@ -974,6 +984,14 @@ MediumSample sample_explosion(const ExplosionShape &e, V3 p, bool p_cheap) {
 	// Crevices between billows (low billow values) are cooler and darker.
 	float heat = 0.22f + depth * 0.75f + pockets * 1.2f + (b - 0.32f) * 1.6f;
 	heat = heat * fire + maxf(e.fire - 1.0f, 0.0f) * 0.5f - (1.0f - fire) * 0.35f;
+	// Shorter wavelengths break up the large cold patches. Light leaks
+	// through thin seams, while the thick outer lobes retain their soot.
+	if (e.glow > 0.0f && fire > 0.0f) {
+		const float folds = gnoise(qw * 2.7f + V3(2.4f, 0.7f, 1.1f), 67u);
+		const float seam = smoothstepf(0.45f, 0.08f, b + folds * 0.32f);
+		const float furnace = 0.22f + 0.64f * seam + 0.24f * depth + 0.42f * pockets;
+		heat += e.glow * fire * maxf(0.0f, furnace - heat * 0.72f);
+	}
 	m.heat = saturate(heat);
 	// Soot gathers in cooled pockets on the outside and on top.
 	const float up = saturate(dir.y * 0.5f + 0.5f);
@@ -990,6 +1008,7 @@ struct FireShape {
 	float rise;
 	float intensity;
 	float core;
+	float curl;
 	float smoke;
 	V3 offset;
 	float t;
@@ -1007,6 +1026,7 @@ FireShape make_fire_shape(const FrameContext &c) {
 	f.intensity = param(c, 5);
 	f.core = param(c, 6);
 	f.smoke = param(c, 7);
+	f.curl = param(c, 8);
 	f.offset = seed_offset(c.s->seed);
 	f.t = c.t;
 	f.octaves = c.s->quality > 0 ? 6 : 4;
@@ -1017,7 +1037,7 @@ MediumSample sample_fire(const FireShape &f, const V3 &p) {
 	MediumSample m;
 	const float span = f.top_y - f.base_y;
 	const float h = (p.y - f.base_y) / span;
-	if (h < -0.15f || h > 1.3f) {
+	if (h < -0.03f || h > 1.3f) {
 		return m;
 	}
 	const float hc = saturate(h);
@@ -1025,31 +1045,38 @@ MediumSample sample_fire(const FireShape &f, const V3 &p) {
 	// structures read as licking tongues rather than round blobs.
 	const V3 q = V3(p.x * f.scale, (p.y - f.t * f.rise * 0.5f) * f.scale * 0.55f, p.z * f.scale) + f.offset;
 	const float sway = fbm(V3(q.x * 0.3f, q.y * 0.35f, f.t * 0.25f + f.offset.z), 2, 0.5f, 3u);
-	const float px = p.x - sway * f.turbulence * 0.3f * hc * hc;
+	// Use the same advected field for the silhouette and internal flame
+	// sheets so their motion stays coherent between flipbook frames.
+	const float curl = f.curl * f.turbulence;
+	const float eddy = curl > 0.0f ? gnoise(q * 0.58f, 91u) : 0.0f;
+	const float px = p.x - sway * f.turbulence * 0.3f * hc * hc - eddy * curl * f.width * hc * 0.6f;
 	// Column profile with a rounded base; the taper comes from the height term.
 	const float base_round = std::sqrt(saturate(h / 0.12f + 0.25f));
 	const float profile = f.width * base_round * (1.0f - hc * 0.35f) + 0.004f;
 	const float radial = len2(px, p.z) / profile;
-	const float n = fbm(q, f.octaves, 0.55f, 11u);
+	const V3 flow = q + V3(eddy, -sway, sway * 0.6f) * (curl * (0.45f + hc));
+	const float n = fbm(flow, f.octaves, 0.55f, 11u);
 	const float tear = f.turbulence * (0.35f + 1.3f * hc);
 	// Rounded, slightly ragged bottom instead of a straight cut.
 	const float base_h = h + minf(radial, 1.5f) * minf(radial, 1.5f) * 0.09f + n * 0.05f;
 	const float base_fade = smoothstepf(0.12f, -0.1f, base_h) * 1.4f;
-	const float field = 1.0f - radial * 0.75f - hc * 0.8f + n * tear - base_fade;
+	const float sheet = curl > 0.0f ? 0.28f - absf(gnoise(flow * 1.65f, 73u)) : 0.0f;
+	const float field = 1.0f - radial * 0.75f - hc * 0.8f + n * tear - base_fade + curl * (0.25f + hc) * sheet;
+	const float tip_fade = smoothstepf(1.3f, 0.92f, h);
 	if (field <= -0.15f) {
 		if (f.smoke > 0.0f && h > 0.5f) {
 			// Thin soot above the tips.
 			const float smoke_field = 1.0f - len2(px, p.z) / (f.width * 1.4f) + n * 0.8f;
-			m.density = saturate(smoke_field) * f.smoke * smoothstepf(0.5f, 1.0f, h) * 0.6f;
+			m.density = saturate(smoke_field) * f.smoke * smoothstepf(0.5f, 1.0f, h) * 0.6f * tip_fade;
 			m.soot = 1.0f;
 		}
 		return m;
 	}
-	// Never touch the frame border: particle sprites must fade out before it.
-	m.density = smoothstepf(-0.15f, 0.3f, field) * smoothstepf(0.99f, 0.8f, p.y);
+	// Taper the tips smoothly, even for short flames.
+	m.density = smoothstepf(-0.15f, 0.3f, field) * tip_fade;
 	// Temperature: hottest in a small core near the base, cooling outwards and up.
 	const float core_size = 0.5f + (1.0f - f.core) * 0.8f;
-	m.heat = saturate(field / core_size) * (0.92f - hc * 0.4f);
+	m.heat = saturate((field + curl * hc * sheet * 0.45f) / core_size) * (0.92f - hc * 0.29f);
 	m.soot = f.smoke * smoothstepf(0.5f, 1.0f, h) * (1.0f - m.heat);
 	return m;
 }
@@ -1061,6 +1088,7 @@ struct SmokeShape {
 	float gain;
 	float density;
 	float softness;
+	float erosion = 0.0f;
 	float flat_base; // Cloud only.
 	bool cloud;
 	V3 offset;
@@ -1102,6 +1130,7 @@ SmokeShape make_smoke_shape(const FrameContext &c, bool p_cloud) {
 		sm.gain = param(c, 3);
 		sm.density = param(c, 4);
 		sm.softness = param(c, 5);
+		sm.erosion = param(c, 9);
 		sm.flat_base = 0.0f;
 	}
 	return sm;
@@ -1132,7 +1161,10 @@ MediumSample sample_smoke(const SmokeShape &sm, const V3 &p, bool p_cheap) {
 	if (base_dist > size * sm.billows * 0.7f + 0.06f) {
 		return m;
 	}
-	const V3 q = octave_rotate(p * sm.scale + V3(0.0f, -sm.t * 0.12f, sm.t * 0.05f)) * (1.0f / 2.03f) + sm.offset;
+	// Rising centre and slower outer gas roll the billows without
+	// rotating the entire puff or changing noise seeds between frames.
+	const float lift = sm.erosion * saturate(1.0f - (p.x * p.x + p.z * p.z) / (size * size));
+	const V3 q = octave_rotate(p * sm.scale + V3(0.0f, -sm.t * (0.12f + lift * 0.32f), sm.t * (0.05f + 0.25f * sm.erosion))) * (1.0f / 2.03f) + sm.offset;
 	V3 qw = q;
 	if (!p_cheap) {
 		const float wx = fbm(q * 0.6f + V3(3.3f, 0.0f, 0.0f), 2, 0.5f, 41u);
@@ -1142,13 +1174,19 @@ MediumSample sample_smoke(const SmokeShape &sm, const V3 &p, bool p_cheap) {
 	}
 	const float b = billow(qw, p_cheap ? 3 : sm.octaves - 1, sm.gain * 0.85f, 51u);
 	const float displaced = base_dist - size * sm.billows * (b - 0.2f) * 1.1f;
-	const float edge = size * (0.05f + 0.3f * sm.softness) + 0.01f;
+	const float edge = size * (0.05f + 0.3f * sm.softness + 0.12f * sm.erosion) + 0.01f;
 	float density = smoothstepf(edge, -edge * 0.6f, displaced);
 	if (density <= 0.0f) {
 		return m;
 	}
 	// Wispy interior: erode low density with fine noise.
 	density *= saturate(0.35f + 1.2f * b);
+	if (sm.erosion > 0.0f) {
+		const float rim = smoothstepf(-size * 0.42f, edge, displaced);
+		const float wisp = gnoise(qw * 1.8f, 71u) + (b - 0.25f) * 1.4f;
+		const float hollow = smoothstepf(0.38f, -0.24f, wisp);
+		density *= std::exp(-sm.erosion * rim * (2.0f + 6.0f * hollow));
+	}
 	if (sm.cloud && sm.flat_base > 0.0f) {
 		const float base_y = -0.15f * sm.radius;
 		density *= mixf(1.0f, smoothstepf(base_y - 0.02f, base_y + 0.12f, p.y), sm.flat_base);
@@ -1171,6 +1209,7 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 	// jitter hides banding but shows up as flickering grain in the preview.
 	float z = bound - dt * (std::floor((bound - half) / dt) + 0.5f);
 	float transmittance = 1.0f;
+	float depth = 0.0f;
 	V3 radiance;
 	const float shadow_step = 0.06f;
 	const int shadow_steps = c.s->quality > 0 ? 5 : 3;
@@ -1192,7 +1231,7 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 		const float scatter_light = ambient + (1.0f - ambient) * light;
 		V3 albedo = mix3(shadow_color, lit_color, scatter_light);
 		if (emissive) {
-			albedo = albedo * (1.0f - m.soot * 0.85f);
+			albedo = albedo * (1.0f - m.soot * 0.62f);
 		}
 		V3 contribution = albedo * (1.0f - step_t);
 		if (emissive && m.heat > 0.0f) {
@@ -1202,6 +1241,8 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 			const V3 e = heat_ramp(h, c.color_a, c.color_b) * (h * 1.2f + h2 * h2 * 4.0f);
 			contribution += e * (1.0f - step_t) * (1.0f - m.soot * 0.7f);
 		}
+		// Visibility-weighted depth retains relief even at saturated opacity.
+		depth += p.z * transmittance * (1.0f - step_t);
 		radiance += contribution * transmittance;
 		transmittance *= step_t;
 		if (transmittance < 0.004f) {
@@ -1242,16 +1283,18 @@ void march_medium(float *r_px, float x, float y, float bound, int steps, const F
 		z -= dt;
 	}
 	write_pixel(r_px, radiance, 1.0f - transmittance, *c.s);
+	if (c.s->output_normal) {
+		r_px[0] = depth + 0.06f * r_px[3]; // Temporary height for the row filter.
+	}
 }
 
 void render_explosion(const FrameContext &c, float x, float y, float *r_px, bool p_ring) {
 	const ExplosionShape e = make_explosion_shape(c, p_ring);
 	const int steps = c.s->quality > 0 ? 96 : 48;
-	// Smoke is lit by the key light and by the fire inside it.
 	// Smoke is lit mostly by the fire inside it, so its lit colour is warm.
-	const V3 smoke_dark(0.015f, 0.012f, 0.011f);
+	const V3 smoke_dark = mix3(V3(0.15f, 0.145f, 0.14f), V3(0.015f, 0.012f, 0.011f), saturate(e.fire));
 	// Once the fire cools down the smoke is lit by the neutral key light instead.
-	const V3 smoke_lit = mix3(V3(0.5f, 0.49f, 0.47f), c.color_a * 0.22f + V3(0.03f, 0.03f, 0.03f), saturate(e.fire));
+	const V3 smoke_lit = mix3(V3(0.68f, 0.66f, 0.64f), c.color_a * 0.22f + V3(0.03f, 0.03f, 0.03f), saturate(e.fire));
 	march_medium(r_px, x, y, explosion_bound(e) + e.rise, steps, c, [&](const V3 &p, bool cheap) { return sample_explosion(e, p, cheap); }, true, 1.0f, 0.3f, 22.0f, smoke_dark, smoke_lit);
 }
 
@@ -1266,6 +1309,7 @@ void render_fire(const FrameContext &c, float x, float y, float *r_px) {
 	const float dt = 2.0f * half_w / float(steps);
 	float z = half_w - dt * 0.5f;
 	float transmittance = 1.0f;
+	float depth = 0.0f;
 	V3 radiance;
 	const V3 soot_color(0.03f, 0.028f, 0.026f);
 	while (z > -half_w) {
@@ -1276,12 +1320,18 @@ void render_fire(const FrameContext &c, float x, float y, float *r_px) {
 			const float step_t = std::exp(-sigma * dt);
 			const float h = m.heat;
 			const V3 e = heat_ramp(h, c.color_a, c.color_b) * ((h * h * h * 2.2f + h * 0.5f + 0.06f) * f.intensity * m.density * (1.0f - m.soot));
+			depth += z * transmittance * (1.0f - step_t);
 			radiance += (e * dt * 7.0f + soot_color * (1.0f - step_t)) * transmittance;
 			transmittance *= step_t;
 		}
 		z -= dt;
 	}
 	write_pixel(r_px, radiance, 1.0f - transmittance, *c.s);
+	if (c.s->output_normal) {
+		// Temporary height for the row filter. Flame has low absorption,
+		// so the emissive envelope contributes to its apparent thickness.
+		r_px[0] = depth + 0.23f * r_px[3];
+	}
 }
 
 void render_smoke(const FrameContext &c, float x, float y, float *r_px, bool p_cloud) {
@@ -1600,7 +1650,7 @@ void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
 	const float density = base_density * mixf(1.0f, 0.4f, life * life);
 	const float r = len2(x, y) / radius;
 	if (r >= 1.0f) {
-		write_flat(r_px, c.color_b, 0.0f, s);
+		write_flat(r_px, s.output_normal ? V3(0.5f, 0.5f, 1.0f) : c.color_b, 0.0f, s);
 		return;
 	}
 	const int octaves = s.quality > 0 ? 5 : 3;
@@ -1627,6 +1677,11 @@ void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
 	const float w = smoothstepf(0.25f, 0.85f, n);
 	float d = profile * mixf(1.0f, w * 1.6f, wisps * (0.55f + 0.45f * (1.0f - profile)));
 	d *= 1.0f - billows * 0.35f * (1.0f - b);
+	// Correlate density and shading inside the puff and break up the
+	// smooth circular fringe without a hard cut at the sprite boundary.
+	const float fray = smoothstepf(0.18f, 0.9f, r) * wisps;
+	d *= mixf(1.0f, smoothstepf(0.16f, 0.65f, n + (b - 0.3f) * 0.45f), fray);
+	d *= mixf(1.0f, 0.62f + b * 1.3f, billows);
 	const float alpha = saturate(d * density * 1.9f);
 	// Lighting: rounded puff normal, bent by the wisps and the inner billows.
 	const float e = 0.02f;
@@ -1641,11 +1696,27 @@ void render_soft_smoke(const FrameContext &c, float x, float y, float *r_px) {
 	const float nx = x / radius - gx * 0.04f * wisps - bx * 0.12f * billows;
 	const float ny = y / radius - gy * 0.04f * wisps - by * 0.12f * billows;
 	const float nz = std::sqrt(maxf(1.0f - minf(r * r, 1.0f), 0.0f)) + 0.35f;
+	if (s.output_normal) {
+		// Transform the local slope back into the sprite tangent frame.
+		float sx = nx;
+		float sy = ny;
+		if (s.polar) {
+			const float angle = x * PI;
+			const float inv = 1.0f / maxf(0.08f, PI * (1.0f - y) * 0.5f);
+			sx = -nx * inv * std::sin(angle) - 2.0f * ny * std::cos(angle);
+			sy = nx * inv * std::cos(angle) - 2.0f * ny * std::sin(angle);
+		}
+		const float a = s.rotation_degrees * PI / 180.0f;
+		const float k = s.normal_strength / 3.0f * smoothstepf(0.0f, 0.08f, alpha);
+		const V3 normal = normalize3(V3((sx * std::cos(a) - sy * std::sin(a)) * k, (sx * std::sin(a) + sy * std::cos(a)) * k, nz));
+		write_flat(r_px, normal * 0.5f + V3(0.5f, 0.5f, 0.5f), alpha, s);
+		return;
+	}
 	const V3 normal = normalize3(V3(nx, ny, nz));
 	const V3 light = normalize3(V3(std::cos(light_angle), std::sin(light_angle), 0.8f));
 	const float lambert = dot3(normal, light) * 0.5f + 0.5f;
 	float lit = mixf(0.6f, lambert, shading) + (n - 0.5f) * 0.25f * shading;
-	lit += (b - 0.5f) * billows * 0.55f;
+	lit += (b - 0.35f) * billows * 0.85f;
 	write_flat(r_px, mix3(c.color_a, c.color_b, saturate(lit)), alpha, s);
 }
 
@@ -1825,7 +1896,7 @@ void render_water_splash(const FrameContext &c, float x, float y, float *r_px) {
 	const float puddle = param(c, 8);
 	// Sheet frame -> variant (row) and time in its animation (column).
 	const int total = frames * variants;
-	const int index = int(std::floor(saturate(s.life) * float(total - 1) + 0.5f));
+	const int index = s.frame_index >= 0 ? s.frame_index % total : int(std::floor(saturate(s.life) * float(total - 1) + 0.5f));
 	const int variant = index / frames;
 	const float t = float(index % frames) / float(frames - 1);
 	const uint32_t seed = s.seed * 7919u + uint32_t(variant) * 104729u;
@@ -1847,7 +1918,7 @@ void render_water_splash(const FrameContext &c, float x, float y, float *r_px) {
 
 	// Incoming drop just above the surface on the first frame.
 	if (t < 0.5f / float(frames - 1)) {
-		const float dr = 0.09f;
+		const float dr = 0.09f * scale_v;
 		const float dx = x / dr;
 		const float dy = (yy - 0.16f) / (dr * 1.35f);
 		const float d = len2(dx, dy);
@@ -1991,8 +2062,8 @@ void render_debris(const FrameContext &c, float x, float y, float *r_px) {
 	const float grain = param(c, 5);
 	const float light_angle = param(c, 6) * PI / 180.0f;
 	const float shading = param(c, 7);
-	// Every sheet frame (life 0..1 over 16 frames) is its own chip.
-	const int variant = int(std::floor(saturate(s.life) * 15.0f + 0.5f));
+	// Use the actual sheet slot. Preserve the 16 legacy positions for stills.
+	const int variant = s.frame_index >= 0 ? s.frame_index : int(std::floor(saturate(s.life) * 15.0f + 0.5f));
 	const uint32_t seed = s.seed * 7919u + uint32_t(variant) * 104729u;
 	auto rnd = [&](int p_index) -> float {
 		return hash01(hash3i(p_index, variant, 91, seed));
@@ -2527,6 +2598,10 @@ void render_uv(const FrameContext &c, float u, float v, float *r_out) {
 	const Settings &s = *c.s;
 	if (c.info && c.info->supports_tiling) {
 		render_pattern(c, u, v, r_out);
+		if (s.output_normal) {
+			// Opaque patterns have no relief in alpha. Use their luminance.
+			r_out[0] = 0.06f * (r_out[0] * 0.2126f + r_out[1] * 0.7152f + r_out[2] * 0.0722f);
+		}
 		return;
 	}
 	// Centered coordinates, Y up.
@@ -2599,6 +2674,11 @@ void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out)
 	const float v = (float(py) + 0.5f) / float(size);
 	if (!c.s->output_normal || !is_decal_type(c.s->type)) {
 		render_uv(c, u, v, r_out);
+		if (c.info && c.info->volumetric) {
+			// A rotating or oversized volume must never reveal the quad.
+			const float margin = minf(minf(u, v), minf(1.0f - u, 1.0f - v));
+			r_out[3] *= smoothstepf(0.5f / size, 0.5f / size + 0.055f, margin);
+		}
 		return;
 	}
 	// Normal map from the decal height field: central differences over one
@@ -2624,6 +2704,60 @@ void render_pixel(const FrameContext &c, int px, int py, int size, float *r_out)
 	r_out[3] = alpha;
 }
 
+// Keep three depth rows per worker. Only the two halo rows overlap between
+// batches, so a normal map costs about one march per pixel instead of five.
+template <typename WriteRow>
+void render_batch(const Settings &s, int size, int begin, int end, WriteRow write_row) {
+	static thread_local FrameContext context;
+	setup_frame(context, s);
+	const bool filter = s.output_normal && context.info && (context.info->volumetric || context.info->supports_tiling);
+	static thread_local std::vector<float> scratch;
+	const size_t stride = size_t(size) * 4;
+	const size_t needed = stride * (filter ? 4 : 1);
+	if (scratch.size() < needed) {
+		scratch.resize(needed);
+	}
+	auto fill = [&](int y, float *row) {
+		for (int x = 0; x < size; x++) {
+			render_pixel(context, x, y, size, row + x * 4);
+		}
+	};
+	if (!filter) {
+		for (int y = begin; y < end; y++) {
+			fill(y, scratch.data());
+			write_row(y, scratch.data());
+		}
+		return;
+	}
+	float *up = scratch.data();
+	float *mid = up + stride;
+	float *down = mid + stride;
+	float *out = down + stride;
+	const bool wrap = context.info->supports_tiling && s.tiling;
+	fill(begin == 0 ? (wrap ? size - 1 : 0) : begin - 1, up);
+	fill(begin, mid);
+	for (int y = begin; y < end; y++) {
+		fill(y + 1 == size ? (wrap ? 0 : size - 1) : y + 1, down);
+		for (int x = 0; x < size; x++) {
+			const int i = x * 4;
+			const int l = (x == 0 ? (wrap ? size - 1 : 0) : x - 1) * 4;
+			const int r = (x + 1 == size ? (wrap ? 0 : size - 1) : x + 1) * 4;
+			// Sobel on projected depth. UV spans two world units, Y is up.
+			const float dx = up[l] - up[r] + 2.0f * (mid[l] - mid[r]) + down[l] - down[r];
+			const float dy = down[l] - up[l] + 2.0f * (down[i] - up[i]) + down[r] - up[r];
+			const float k = s.normal_strength * float(size) / 48.0f * smoothstepf(0.0f, 0.18f, mid[i + 3]);
+			const V3 n = normalize3(V3(dx * k, dy * k, 1.0f));
+			out[i] = n.x * 0.5f + 0.5f;
+			out[i + 1] = n.y * 0.5f + 0.5f;
+			out[i + 2] = n.z * 0.5f + 0.5f;
+			out[i + 3] = mid[i + 3];
+		}
+		write_row(y, out);
+		std::swap(up, mid);
+		std::swap(mid, down);
+	}
+}
+
 } // namespace
 
 /* Public API ------------------------------------------------------------- */
@@ -2633,7 +2767,8 @@ int get_type_count() {
 }
 
 bool has_height_normal(int p_type) {
-	return is_decal_type(p_type);
+	const TypeInfo *info = get_type_info(p_type);
+	return is_decal_type(p_type) || p_type == TYPE_SOFT_SMOKE || (info && (info->volumetric || info->supports_tiling));
 }
 
 const TypeInfo *get_type_info_by_index(int p_index) {
@@ -2682,37 +2817,25 @@ void apply_type_defaults(Settings &r_settings, bool p_colors) {
 }
 
 void render_rows(const Settings &p_settings, int p_size, float *r_rgba, int p_row_begin, int p_row_end) {
-	if (p_size <= 0 || !r_rgba) {
+	if (p_size <= 0 || !r_rgba || p_row_begin < 0 || p_row_end > p_size || p_row_begin >= p_row_end) {
 		return;
 	}
-	// The frame context holds per-frame geometry (bolts, disks). It is rebuilt
-	// per call so rows can be rendered independently on worker threads.
-	static thread_local FrameContext context;
-	setup_frame(context, p_settings);
-	for (int py = p_row_begin; py < p_row_end; py++) {
-		for (int px = 0; px < p_size; px++) {
-			render_pixel(context, px, py, p_size, r_rgba + (size_t(py) * size_t(p_size) + size_t(px)) * 4);
-		}
-	}
+	render_batch(p_settings, p_size, p_row_begin, p_row_end, [&](int py, const float *row) {
+		std::memcpy(r_rgba + size_t(py) * p_size * 4, row, sizeof(float) * p_size * 4);
+	});
 }
 
 void render_rows_rgba8(const Settings &p_settings, int p_size, uint8_t *r_rgba8, int p_row_begin, int p_row_end) {
-	if (p_size <= 0 || p_size > 4096 || !r_rgba8) {
+	if (p_size <= 0 || p_size > 4096 || !r_rgba8 || p_row_begin < 0 || p_row_end > p_size || p_row_begin >= p_row_end) {
 		return;
 	}
-	static thread_local FrameContext context;
-	static thread_local float row[4096 * 4];
-	setup_frame(context, p_settings);
-	for (int py = p_row_begin; py < p_row_end; py++) {
-		for (int px = 0; px < p_size; px++) {
-			render_pixel(context, px, py, p_size, row + px * 4);
-		}
+	render_batch(p_settings, p_size, p_row_begin, p_row_end, [&](int py, const float *row) {
 		uint8_t *out = r_rgba8 + size_t(py) * size_t(p_size) * 4;
 		for (int i = 0; i < p_size * 4; i++) {
 			const float v = row[i] * 255.0f + 0.5f;
 			out[i] = uint8_t(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
 		}
-	}
+	});
 }
 
 } // namespace VFXTextureGenerator

@@ -161,7 +161,9 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 		VFXTextureGenerator::Settings settings;
 		int size = 0;
 		int refine_size = 0;
-		int frame_index = 0;
+		int columns = 1;
+		int rows = 1;
+		double duration = 1.0;
 		bool playback = false;
 		real_t alpha_threshold = 0.0;
 		real_t alpha_blur = 0.0;
@@ -172,6 +174,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 		Color midtones_tint = Color(1, 1, 1, 1);
 		Color highlights_tint = Color(1, 1, 1, 1);
 		bool normal_map = false;
+		bool native_normal = false;
 		real_t normal_height_scale = 3.0;
 		bool show_alpha = false;
 		Vector<uint8_t> bytes;
@@ -190,7 +193,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	Ref<Texture2D> generated_texture;
 	String generated_texture_path;
 	int generated_texture_frame_columns = 1;
-	int generated_texture_fps = 12;
+	int generated_texture_frame_rows = 1;
 	int texture_generator_preview_frame = -1;
 	double texture_generator_preview_refresh = 0.0;
 	bool texture_generator_return_after_export = false;
@@ -541,7 +544,7 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	bool _export_generated_texture(const String &p_path);
 	static void _texture_preview_row_func(void *p_userdata, uint32_t p_row);
 	void _start_texture_preview_task();
-	void _poll_texture_preview_task(bool p_wait = false);
+	void _poll_texture_preview_task();
 	void _on_texture_recipe_save_pressed();
 	void _on_texture_recipe_load_pressed();
 	void _on_texture_recipe_save_path_selected(const String &p_path);
@@ -554,9 +557,9 @@ class FPSStudioParticleEditorPlugin : public EditorPlugin {
 	void _show_texture_generator_after_export();
 	void _on_texture_save_path_selected(const String &p_path);
 	void _regenerate_texture(bool p_preview_only = false);
-	void _update_texture_preview();
+	Size2i _get_texture_grid() const;
 	void _update_texture_time_controls();
-	void _apply_generated_texture();
+	bool _apply_generated_texture();
 	void _on_play_toggled(bool p_pressed);
 	void _rewind_preview_if_finished();
 	void _on_restart_pressed();

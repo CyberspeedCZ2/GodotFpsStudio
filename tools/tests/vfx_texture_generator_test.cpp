@@ -1,0 +1,112 @@
+// Standalone regression test. From the repository root:
+// c++ -std=c++17 -O2 tools/tests/vfx_texture_generator_test.cpp engine/editor/fps_studio/vfx_texture_generator.cpp -o /tmp/vfx-test && /tmp/vfx-test
+#include "../../engine/editor/fps_studio/vfx_texture_generator.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <vector>
+
+using namespace VFXTextureGenerator;
+using Pixels = std::vector<uint8_t>;
+
+static Pixels render(const Settings &p_settings, int p_size, int p_batch) {
+	Pixels bytes(p_size * p_size * 4);
+	for (int y = 0; y < p_size; y += p_batch) {
+		render_rows_rgba8(p_settings, p_size, bytes.data(), y, std::min(y + p_batch, p_size));
+	}
+	return bytes;
+}
+
+static void check_type(const TypeInfo &p_type) {
+	constexpr int size = 41; // Includes a one-row final batch.
+	Settings settings;
+	settings.type = p_type.id;
+	settings.time = 0.37f;
+	settings.life = 0.37f;
+	settings.tiling = p_type.supports_tiling;
+	apply_type_defaults(settings);
+	const Pixels color = render(settings, size, size);
+	assert(color == render(settings, size, 8));
+	for (const char *key : { "curl", "embers", "erosion" }) {
+		const int index = find_param(&p_type, key);
+		if (index >= 0) {
+			Settings disabled = settings;
+			disabled.params[index] = 0.0f;
+			assert(color != render(disabled, size, size));
+		}
+	}
+	if (p_type.id == TYPE_EXPLOSION || p_type.id == TYPE_EXPLOSION_RING) {
+		Settings end = settings;
+		end.life = 1.0f;
+		end.params[find_param(&p_type, "lifecycle")] = 1.0f;
+		const Pixels last = render(end, size, 8);
+		for (size_t i = 3; i < last.size(); i += 4) {
+			assert(last[i] == 0);
+		}
+	}
+	if (!has_height_normal(settings.type)) {
+		return;
+	}
+	settings.output_normal = true;
+	const Pixels normal = render(settings, size, size);
+	assert(normal == render(settings, size, 8));
+	std::vector<float> samples(size * size * 4);
+	render_rows(settings, size, samples.data(), 0, size);
+	int slopes = 0;
+	for (int i = 0; i < size * size; ++i) {
+		const int p = i * 4;
+		assert(normal[p + 3] == color[p + 3]);
+		for (int k = 0; k < 4; ++k) {
+			const float value = samples[p + k];
+			assert(std::isfinite(value) && value >= 0.0f && value <= 1.0f);
+			assert(std::abs(value * 255.0f - normal[p + k]) <= 0.501f);
+		}
+		const float x = samples[p] * 2 - 1;
+		const float y = samples[p + 1] * 2 - 1;
+		const float z = samples[p + 2] * 2 - 1;
+		assert(z >= 0 && std::abs(x * x + y * y + z * z - 1) < 0.0001f);
+		if (color[p + 3] > 30 && std::abs(x) + std::abs(y) > 0.008f) {
+			slopes++;
+		}
+		if (p_type.volumetric && (i % size == 0 || i % size == size - 1 || i < size || i >= size * (size - 1))) {
+			assert(color[p + 3] == 0);
+		}
+	}
+	assert(slopes > 0);
+	settings.normal_strength = 0.5f;
+	assert(normal != render(settings, size, size));
+}
+
+static void check_variants(int p_type, int p_columns, int p_rows) {
+	Settings settings;
+	settings.type = p_type;
+	apply_type_defaults(settings);
+	if (p_type == TYPE_WATER_SPLASH) {
+		settings.params[0] = float(p_columns);
+		settings.params[1] = float(p_rows);
+	}
+	std::set<Pixels> unique;
+	const int count = p_rows * p_columns;
+	for (int i = 0; i < count; ++i) {
+		settings.frame_index = i;
+		settings.life = float(i) / float(count - 1);
+		unique.insert(render(settings, 64, 8));
+	}
+	assert(int(unique.size()) == count);
+}
+
+int main() {
+	for (int i = 0; i < get_type_count(); ++i) {
+		const TypeInfo &type = *get_type_info_by_index(i);
+		std::printf("Checking %s\n", type.name);
+		check_type(type);
+	}
+	check_variants(TYPE_DEBRIS, 8, 8);
+	check_variants(TYPE_WATER_SPLASH, 8, 8);
+	check_variants(TYPE_WATER_SPLASH, 8, 4);
+	check_variants(TYPE_UNDERWATER_BUBBLE, 4, 4);
+	std::puts("VFX texture generator OK");
+}

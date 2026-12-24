@@ -108,6 +108,7 @@ struct Settings {
 	uint32_t seed = 7;
 	float time = 0.0f; // Seconds, drives noise evolution.
 	float life = 0.0f; // 0..1 normalized position in a sprite sheet (life cycle).
+	int frame_index = -1; // Explicit atlas slot for variants. Stills use life.
 	float color_a[3] = { 1.0f, 0.3f, 0.05f };
 	float color_b[3] = { 1.0f, 0.85f, 0.4f };
 	float params[MAX_PARAMS] = {};
@@ -120,15 +121,13 @@ struct Settings {
 	bool tiling = false;
 	float tiling_mask = 1.0f;
 	int quality = 1; // 0 = draft (fast preview), 1 = final.
-	// Decal types only (see has_height_normal): output a tangent-space
-	// normal map (OpenGL / Godot convention, +Y up) computed from the decal's
-	// own height field (hole depth, chips, cracks, bent metal) instead of the
-	// colour. Alpha stays the decal alpha. Other types ignore it.
+	// Tangent-space (+Y up) normals from the procedural shape. Alpha is
+	// identical to the colour pass. See has_height_normal().
 	bool output_normal = false;
 	float normal_strength = 3.0f; // Same scale as the editor's "Normal strength" (0.5..10).
 };
 
-// True for types that can render a height-based normal map (decals).
+// True for types with native normals rather than an alpha-only fallback.
 bool has_height_normal(int p_type);
 
 // Fills the params of p_settings with the defaults of its type.

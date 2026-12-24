@@ -120,7 +120,6 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/curve.h"
 #include "scene/resources/curve_texture.h"
-#include "scene/resources/atlas_texture.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/resources/image_texture.h"
@@ -181,6 +180,7 @@ static const int PARTICLE_BOTTOM_TAB_LOGIC = 1;
 
 enum VFXTextureOutput {
 	VFX_TEXTURE_OUTPUT_STILL = 0,
+	VFX_TEXTURE_OUTPUT_SPLASH = 1,
 	VFX_TEXTURE_OUTPUT_SHEET_4X4 = 4,
 	VFX_TEXTURE_OUTPUT_SHEET_8X8 = 8,
 };
@@ -206,6 +206,16 @@ static real_t particle_texture_smoothstep(real_t p_edge_a, real_t p_edge_b, real
 	return t * t * (3.0 - 2.0 * t);
 }
 
+// Group adjacent rows so depth normals can reuse their neighbouring samples.
+static constexpr int VFX_ROW_BATCH = 8;
+
+static VFXTextureGenerator::Settings sample_sheet_frame(VFXTextureGenerator::Settings p_settings, int p_index, int p_count, double p_duration) {
+	p_settings.frame_index = p_index;
+	p_settings.time = float(double(p_index) * p_duration / p_count);
+	p_settings.life = float(p_index) / float(p_count - 1);
+	return p_settings;
+}
+
 struct VFXTextureRenderJob {
 	const VFXTextureGenerator::Settings *settings = nullptr;
 	int size = 0;
@@ -214,7 +224,8 @@ struct VFXTextureRenderJob {
 
 static void _vfx_texture_render_row(void *p_userdata, uint32_t p_row) {
 	VFXTextureRenderJob *job = static_cast<VFXTextureRenderJob *>(p_userdata);
-	VFXTextureGenerator::render_rows_rgba8(*job->settings, job->size, job->buffer, int(p_row), int(p_row) + 1);
+	const int begin = int(p_row) * VFX_ROW_BATCH;
+	VFXTextureGenerator::render_rows_rgba8(*job->settings, job->size, job->buffer, begin, MIN(begin + VFX_ROW_BATCH, job->size));
 }
 
 // Renders one frame of the procedural generator on all worker threads.
@@ -225,11 +236,12 @@ static Ref<Image> render_vfx_texture_frame(const VFXTextureGenerator::Settings &
 	job.settings = &p_settings;
 	job.size = p_size;
 	job.buffer = bytes.ptrw();
+	const int batches = (p_size + VFX_ROW_BATCH - 1) / VFX_ROW_BATCH;
 	if (p_size >= 32 && WorkerThreadPool::get_singleton()) {
-		const WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(_vfx_texture_render_row, &job, p_size, -1, true, "VFX Texture Generator");
+		const WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(_vfx_texture_render_row, &job, batches, -1, true, "VFX Texture Generator");
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
 	} else {
-		for (int y = 0; y < p_size; y++) {
+		for (int y = 0; y < batches; y++) {
 			_vfx_texture_render_row(&job, y);
 		}
 	}
@@ -267,7 +279,7 @@ static void ensure_vfx_texture_import_settings(const String &p_path, bool p_norm
 	config->save(import_path);
 }
 
-static void process_particle_texture_frame(const Ref<Image> &p_image, real_t p_alpha_threshold, real_t p_alpha_blur, bool p_toon_enabled, real_t p_toon_dark, real_t p_toon_light, const Color &p_shadows_tint, const Color &p_midtones_tint, const Color &p_highlights_tint, bool p_generate_normal_map, real_t p_normal_height_scale, bool p_show_alpha) {
+static void process_particle_texture_frame(const Ref<Image> &p_image, real_t p_alpha_threshold, real_t p_alpha_blur, bool p_toon_enabled, real_t p_toon_dark, real_t p_toon_light, const Color &p_shadows_tint, const Color &p_midtones_tint, const Color &p_highlights_tint, bool p_generate_normal_map, bool p_native_normal, real_t p_normal_height_scale, bool p_show_alpha) {
 	if (p_image.is_null()) {
 		return;
 	}
@@ -309,7 +321,12 @@ static void process_particle_texture_frame(const Ref<Image> &p_image, real_t p_a
 	for (int y = 0; y < height; y++) {
 		for (int x = 0; x < width; x++) {
 			const int index = y * width + x;
-			const real_t current_alpha = alpha[index];
+			real_t current_alpha = alpha[index];
+			// Alpha is shared by the color, normal and mask passes. Toon
+			// shading must never quantize the encoded direction itself.
+			if (p_toon_enabled && current_alpha > 0.02) {
+				current_alpha = current_alpha < p_toon_dark ? 0.35 : (current_alpha < p_toon_light ? 0.75 : 1.0);
+			}
 			Color color = p_image->get_pixel(x, y);
 			color.a = current_alpha;
 			if (p_show_alpha) {
@@ -322,7 +339,7 @@ static void process_particle_texture_frame(const Ref<Image> &p_image, real_t p_a
 				Vector3 normal(-(right - left) * p_normal_height_scale, (down - up) * p_normal_height_scale, 1.0);
 				normal.normalize();
 				color = Color(normal.x * 0.5 + 0.5, normal.y * 0.5 + 0.5, normal.z * 0.5 + 0.5, current_alpha);
-			} else {
+			} else if (!p_native_normal) {
 				const real_t luminance = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
 				const real_t shadows = 1.0 - particle_texture_smoothstep(0.0, 0.5, luminance);
 				const real_t midtones = MAX(0.0, 1.0 - Math::abs(luminance - 0.5) * 2.0);
@@ -343,9 +360,6 @@ static void process_particle_texture_frame(const Ref<Image> &p_image, real_t p_a
 					color.r *= toon_factor;
 					color.g *= toon_factor;
 					color.b *= toon_factor;
-					if (color.a > 0.02) {
-						color.a = color.a < p_toon_dark ? 0.35 : (color.a < p_toon_light ? 0.75 : 1.0);
-					}
 				}
 			}
 			p_image->set_pixel(x, y, color);
@@ -1804,6 +1818,7 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_pressed() {
 	if (!texture_generator_thumbnails_ready) {
 		_build_texture_type_list();
 	}
+	_invalidate_texture_export();
 	_regenerate_texture(true);
 	_show_texture_generator();
 }
@@ -1882,6 +1897,12 @@ void FPSStudioParticleEditorPlugin::_select_texture_type(int p_type, bool p_rese
 		return;
 	}
 	texture_generator_type = p_type;
+	const bool splash = p_type == VFXTextureGenerator::TYPE_WATER_SPLASH;
+	const int splash_index = texture_generator_output->get_item_index(VFX_TEXTURE_OUTPUT_SPLASH);
+	if (!splash && texture_generator_output->get_selected_id() == VFX_TEXTURE_OUTPUT_SPLASH) {
+		texture_generator_output->select(texture_generator_output->get_item_index(VFX_TEXTURE_OUTPUT_SHEET_4X4));
+	}
+	texture_generator_output->set_item_disabled(splash_index, !splash);
 	if (p_reset_params) {
 		for (int i = 0; i < VFXTextureGenerator::MAX_PARAMS; i++) {
 			texture_generator_params[i] = i < info->param_count ? info->params[i].default_value : 0.0f;
@@ -1907,9 +1928,15 @@ void FPSStudioParticleEditorPlugin::_select_texture_type(int p_type, bool p_rese
 	if (texture_generator_color_b_label) {
 		texture_generator_color_b_label->set_text(String::utf8(info->color_b_label));
 	}
+	texture_generator_rotation->set_read_only(info->supports_tiling);
+	texture_generator_polar->set_disabled(info->supports_tiling);
+	// The original emissive types use the HDR tone mapper. Decals and
+	// the subsequent flat types write their colors directly.
+	const bool hdr = p_type <= VFXTextureGenerator::TYPE_EXPLOSION_RING && p_type != VFXTextureGenerator::TYPE_NOISE;
+	texture_generator_exposure->set_read_only(!hdr);
 	if (texture_generator_tiling) {
 		texture_generator_tiling->set_disabled(!info->supports_tiling);
-		texture_generator_tiling->set_tooltip_text(info->supports_tiling ? TTR("Generate a texture that repeats seamlessly.") : TTR("Only pattern types (Noise, Caustics) can tile seamlessly."));
+		texture_generator_tiling->set_tooltip_text(info->supports_tiling ? TTR("Generate a texture that repeats seamlessly.") : TTR("Only pattern types can tile seamlessly."));
 	}
 	if (texture_generator_type_tree) {
 		// Keep the tree selection in sync (recipes and resets change the type).
@@ -1925,6 +1952,7 @@ void FPSStudioParticleEditorPlugin::_select_texture_type(int p_type, bool p_rese
 		texture_generator_syncing_ui = false;
 	}
 	_rebuild_texture_param_controls();
+	_update_texture_time_controls();
 }
 
 void FPSStudioParticleEditorPlugin::_rebuild_texture_param_controls() {
@@ -1987,8 +2015,12 @@ VFXTextureGenerator::Settings FPSStudioParticleEditorPlugin::_make_texture_setti
 	settings.polar = texture_generator_polar && texture_generator_polar->is_pressed();
 	const VFXTextureGenerator::TypeInfo *info = VFXTextureGenerator::get_type_info(texture_generator_type);
 	settings.tiling = info && info->supports_tiling && texture_generator_tiling && texture_generator_tiling->is_pressed();
-	// Decal types render a real height-based normal map themselves; other
-	// types derive one from the alpha shape in post-processing.
+	if (settings.type == VFXTextureGenerator::TYPE_WATER_SPLASH && texture_generator_output->get_selected_id() != VFX_TEXTURE_OUTPUT_STILL) {
+		const Size2i grid = _get_texture_grid();
+		settings.params[0] = grid.x;
+		settings.params[1] = grid.y;
+	}
+	// Prefer native height, depth or analytic normals where available.
 	if (_uses_generator_normal_map()) {
 		settings.output_normal = true;
 		settings.normal_strength = texture_generator_normal_height_scale ? float(texture_generator_normal_height_scale->get_value()) : 3.0f;
@@ -2035,6 +2067,8 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_fps_changed(double p_v
 	if (texture_generator_syncing_ui) {
 		return;
 	}
+	const Size2i grid = _get_texture_grid();
+	texture_generator_duration->set_value_no_signal(grid.x * grid.y / MAX(p_value, 0.01));
 	_update_texture_time_controls();
 	_invalidate_texture_export();
 	_regenerate_texture(true);
@@ -2057,6 +2091,9 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_animate_toggled(bool p
 		texture_generator_animate->set_tooltip_text(p_enabled ? TTR("Pause the preview animation.") : TTR("Play the preview animation."));
 	}
 	const bool is_single_texture = !texture_generator_output || texture_generator_output->get_selected_id() == VFX_TEXTURE_OUTPUT_STILL;
+	if (p_enabled && texture_generator_show_sheet->is_pressed()) {
+		texture_generator_show_sheet->set_pressed(false);
+	}
 	if (p_enabled && is_single_texture) {
 		// The current-time sample changes while playing, so any previously exported
 		// single frame no longer represents the selected generator state.
@@ -2068,11 +2105,16 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_animate_toggled(bool p
 }
 
 void FPSStudioParticleEditorPlugin::_on_texture_generator_time_changed(double p_value) {
+	if (texture_generator_syncing_ui) {
+		return;
+	}
 	texture_generator_time_value = p_value;
 	texture_generator_preview_frame = -1;
 	_update_texture_time_controls();
 	if (texture_generator_output && texture_generator_output->get_selected_id() == VFX_TEXTURE_OUTPUT_STILL) {
 		_invalidate_texture_export();
+	} else if (texture_generator_show_sheet->is_pressed()) {
+		return;
 	}
 	_regenerate_texture(true);
 }
@@ -2097,10 +2139,11 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_param_changed(double p
 	if (p_index < 0 || p_index >= VFXTextureGenerator::MAX_PARAMS) {
 		return;
 	}
-	texture_generator_params[p_index] = float(p_value);
 	if (texture_generator_syncing_ui) {
 		return;
 	}
+	texture_generator_params[p_index] = float(p_value);
+	_update_texture_time_controls();
 	_invalidate_texture_export();
 	_regenerate_texture(true);
 }
@@ -2151,8 +2194,8 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_background_selected(in
 
 void FPSStudioParticleEditorPlugin::_on_texture_generator_show_sheet_toggled(bool p_enabled) {
 	texture_generator_preview_frame = -1;
-	if (p_enabled) {
-		_regenerate_texture(false);
+	if (p_enabled && texture_generator_animate->is_pressed()) {
+		texture_generator_animate->set_pressed(false); // The pause handler requests the sheet.
 	} else {
 		_regenerate_texture(true);
 	}
@@ -2226,7 +2269,7 @@ bool FPSStudioParticleEditorPlugin::_save_texture_recipe(const String &p_path) {
 	recipe->set_value("generator", "resolution", VFX_TEXTURE_RESOLUTIONS[CLAMP(texture_generator_resolution->get_selected(), 0, 4)]);
 	recipe->set_value("generator", "output_layout", texture_generator_output->get_selected_id());
 	recipe->set_value("generator", "seed", int(texture_generator_seed->get_value()));
-	recipe->set_value("generator", "fps", int(texture_generator_fps->get_value()));
+	recipe->set_value("generator", "fps", texture_generator_fps->get_value());
 	recipe->set_value("generator", "time", texture_generator_time_value);
 	recipe->set_value("generator", "duration", texture_generator_duration->get_value());
 	recipe->set_value("generator", "color_a", texture_generator_color_a->get_pick_color());
@@ -2283,7 +2326,7 @@ bool FPSStudioParticleEditorPlugin::_load_texture_recipe(const String &p_path, b
 	const VFXTextureGenerator::TypeInfo *info = VFXTextureGenerator::get_type_info(type);
 	const int output = int(recipe->get_value("generator", "output_layout", VFX_TEXTURE_OUTPUT_STILL));
 	const int output_index = texture_generator_output->get_item_index(output);
-	if (!info || output_index < 0) {
+	if (!info || output_index < 0 || (output == VFX_TEXTURE_OUTPUT_SPLASH && type != VFXTextureGenerator::TYPE_WATER_SPLASH)) {
 		if (p_report_errors) {
 			EditorNode::get_singleton()->show_warning(TTR("The texture recipe contains an unsupported template or output layout."));
 		}
@@ -2302,15 +2345,17 @@ bool FPSStudioParticleEditorPlugin::_load_texture_recipe(const String &p_path, b
 	if (version >= 3 && recipe->has_section("params")) {
 		for (int i = 0; i < info->param_count; i++) {
 			const String key = String::utf8(info->params[i].key);
-			texture_generator_params[i] = float(recipe->get_value("params", key, info->params[i].default_value));
+			texture_generator_params[i] = CLAMP(float(recipe->get_value("params", key, info->params[i].default_value)), info->params[i].min_value, info->params[i].max_value);
 		}
 	}
 	texture_generator_resolution->select(resolution_index);
 	texture_generator_output->select(output_index);
 	texture_generator_seed->set_value_no_signal(int(recipe->get_value("generator", "seed", 7)));
-	texture_generator_fps->set_value_no_signal(int(recipe->get_value("generator", "fps", 12)));
+	// Duration is authoritative for existing recipes (older FPS values were unused).
 	texture_generator_time_value = real_t(recipe->get_value("generator", "time", 0.0));
-	texture_generator_duration->set_value_no_signal(real_t(recipe->get_value("generator", "duration", 2.0)));
+	const Size2i grid = _get_texture_grid();
+	const double saved_fps = MAX(0.01, double(recipe->get_value("generator", "fps", 12.0)));
+	texture_generator_duration->set_value_no_signal(double(recipe->get_value("generator", "duration", output == VFX_TEXTURE_OUTPUT_STILL ? 2.0 : grid.x * grid.y / saved_fps)));
 	texture_generator_color_a->set_pick_color(recipe->get_value("generator", version >= 3 ? "color_a" : "base_color", vfx_color_from_array(info->color_a)));
 	texture_generator_color_b->set_pick_color(recipe->get_value("generator", version >= 3 ? "color_b" : "highlight_color", vfx_color_from_array(info->color_b)));
 	texture_generator_speed->set_value_no_signal(real_t(recipe->get_value("generator", version >= 3 ? "speed" : "param_speed", 1.0)));
@@ -2331,6 +2376,9 @@ bool FPSStudioParticleEditorPlugin::_load_texture_recipe(const String &p_path, b
 	texture_generator_midtones_tint->set_pick_color(recipe->get_value(post, "midtones_tint", Color(1.0, 1.0, 1.0, 1.0)));
 	texture_generator_highlights_tint->set_pick_color(recipe->get_value(post, "highlights_tint", Color(1.0, 1.0, 1.0, 1.0)));
 	texture_generator_syncing_ui = false;
+	if (output == VFX_TEXTURE_OUTPUT_STILL || type == VFXTextureGenerator::TYPE_WATER_SPLASH) {
+		texture_generator_animate->set_pressed(false);
+	}
 	_rebuild_texture_param_controls();
 	_update_texture_time_controls();
 	_invalidate_texture_export();
@@ -2347,7 +2395,7 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_export_pressed() {
 	}
 	const VFXTextureGenerator::TypeInfo *info = VFXTextureGenerator::get_type_info(texture_generator_type);
 	const String base_name = info ? String::utf8(info->name).to_lower().replace(" / ", "_").replace(" ", "_") : String("vfx");
-	const String output_suffix = generated_texture_frame_columns > 1 ? vformat("_flipbook_%dx%d", generated_texture_frame_columns, generated_texture_frame_columns) : String();
+	const String output_suffix = generated_texture_frame_columns > 1 ? vformat("_flipbook_%dx%d", generated_texture_frame_columns, generated_texture_frame_rows) : String();
 	const String normal_suffix = texture_generator_normal_map->is_pressed() ? "_normal" : String();
 	texture_save_dialog->set_current_file(vformat("%s%s%s_%d.png", base_name, output_suffix, normal_suffix, int(texture_generator_seed->get_value())));
 	texture_generator_return_after_export = true;
@@ -2361,11 +2409,33 @@ String FPSStudioParticleEditorPlugin::_get_auto_texture_path() const {
 	const String directory = effect_path.is_empty() ? String("res://vfx_textures") : effect_path.get_base_dir().path_join("textures");
 	const String effect_name = effect ? String(effect->get_name()).to_snake_case() : String("effect");
 	const String emitter_name = emitter ? String(emitter->get_name()).to_snake_case() : String("emitter");
-	return directory.path_join(vformat("%s_%s.png", effect_name, emitter_name).validate_filename());
+	const String suffix = texture_generator_normal_map->is_pressed() ? "_normal" : "";
+	return directory.path_join(vformat("%s_%s%s.png", effect_name, emitter_name, suffix).validate_filename());
 }
 
 bool FPSStudioParticleEditorPlugin::_export_generated_texture(const String &p_path) {
 	if (!generated_texture_image.is_valid()) {
+		return false;
+	}
+	const bool normal = texture_generator_normal_map->is_pressed();
+	// Also guard a manually chosen path and legacy files from before normal
+	// maps had their own suffix. Reimport would mutate a cached albedo in place.
+	Ref<Texture2D> other;
+	Node *emitter = _get_edited_emitter();
+	if (Decal *decal = Object::cast_to<Decal>(emitter)) {
+		other = decal->get_texture(normal ? Decal::TEXTURE_ALBEDO : Decal::TEXTURE_NORMAL);
+	} else if (emitter) {
+		Ref<BaseMaterial3D> material = FPSParticleModuleStack::get_draw_material(emitter);
+		if (material.is_valid()) {
+			other = material->get_texture(normal ? BaseMaterial3D::TEXTURE_ALBEDO : BaseMaterial3D::TEXTURE_NORMAL);
+		}
+	}
+	const String recipe_path = p_path.get_basename() + ".vfx.cfg";
+	Ref<ConfigFile> previous;
+	previous.instantiate();
+	if ((other.is_valid() && other->get_path().nocasecmp_to(p_path) == 0) ||
+			(FileAccess::exists(recipe_path) && previous->load(recipe_path) == OK && bool(previous->get_value("post", "normal_map", false)) != normal)) {
+		EditorNode::get_singleton()->show_warning(TTR("This file is used for the other texture channel. Use Export PNG to choose a different name."));
 		return false;
 	}
 	const String directory = p_path.get_base_dir();
@@ -2383,7 +2453,7 @@ bool FPSStudioParticleEditorPlugin::_export_generated_texture(const String &p_pa
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Could not save generated texture to %s (error %d)."), p_path, save_error));
 		return false;
 	}
-	ensure_vfx_texture_import_settings(p_path, texture_generator_normal_map && texture_generator_normal_map->is_pressed());
+	ensure_vfx_texture_import_settings(p_path, normal);
 	EditorFileSystem::get_singleton()->update_file(p_path);
 	Vector<String> files_to_reimport;
 	files_to_reimport.push_back(p_path);
@@ -2393,17 +2463,32 @@ bool FPSStudioParticleEditorPlugin::_export_generated_texture(const String &p_pa
 		EditorNode::get_singleton()->show_warning(TTR("The PNG was saved, but Godot could not load the imported texture."));
 		return false;
 	}
+	// A failed recipe save must not leave a valid cached Apply path.
+	if (!_save_texture_recipe(recipe_path)) {
+		return false;
+	}
 	generated_texture = imported_texture;
 	generated_texture_path = p_path;
-	// The recipe next to the PNG lets "Generate Texture" continue where it left off.
-	_save_texture_recipe(p_path.get_basename() + ".vfx.cfg");
 	return true;
 }
 
 void FPSStudioParticleEditorPlugin::_on_texture_generator_apply_pressed() {
-	if (!_get_edited_emitter()) {
-		EditorNode::get_singleton()->show_warning(TTR("Select a particle emitter before applying a texture."));
+	Node *emitter = _get_edited_emitter();
+	if (!Object::cast_to<Decal>(emitter) && !Object::cast_to<GPUParticles3D>(emitter) && !Object::cast_to<CPUParticles3D>(emitter)) {
+		EditorNode::get_singleton()->show_warning(TTR("Select a particle emitter or decal before applying a texture."));
 		return;
+	}
+	if (texture_generator_normal_map->is_pressed() && !Object::cast_to<Decal>(emitter)) {
+		Ref<BaseMaterial3D> material = FPSParticleModuleStack::get_draw_material(emitter);
+		if (material.is_null() || material->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_null()) {
+			EditorNode::get_singleton()->show_warning(TTR("Apply the color texture before adding its normal map."));
+			return;
+		}
+		const Size2i grid = _get_texture_grid();
+		if (material->get_particles_anim_h_frames() != grid.x || material->get_particles_anim_v_frames() != grid.y) {
+			EditorNode::get_singleton()->show_warning(TTR("The normal map layout must match the color texture's columns and rows."));
+			return;
+		}
 	}
 	if (generated_texture_path.is_empty()) {
 		_regenerate_texture();
@@ -2411,8 +2496,7 @@ void FPSStudioParticleEditorPlugin::_on_texture_generator_apply_pressed() {
 			return;
 		}
 	}
-	_apply_generated_texture();
-	if (texture_generator_status && !generated_texture_path.is_empty()) {
+	if (_apply_generated_texture() && texture_generator_status) {
 		texture_generator_status->set_text(vformat(TTR("Applied %s to the selected emitter."), generated_texture_path.get_file()));
 	}
 }
@@ -2430,7 +2514,7 @@ void FPSStudioParticleEditorPlugin::_invalidate_texture_export() {
 		texture_generator_apply_button->set_tooltip_text(TTR("Render the texture, save it next to the effect (textures folder) and assign it to the selected emitter."));
 	}
 	if (texture_generator_status) {
-		texture_generator_status->set_text(String());
+		texture_generator_status->set_text(vformat(TTR("Apply saves to %s"), _get_auto_texture_path()));
 	}
 }
 
@@ -2458,7 +2542,7 @@ void FPSStudioParticleEditorPlugin::_on_texture_save_path_selected(const String 
 		path += ".png";
 	}
 	if (!_export_generated_texture(path)) {
-		texture_generator_return_after_export = false;
+		callable_mp(this, &FPSStudioParticleEditorPlugin::_show_texture_generator_after_export).call_deferred();
 		return;
 	}
 	if (texture_generator_apply_button) {
@@ -2471,12 +2555,31 @@ void FPSStudioParticleEditorPlugin::_on_texture_save_path_selected(const String 
 	callable_mp(this, &FPSStudioParticleEditorPlugin::_show_texture_generator_after_export).call_deferred();
 }
 
+Size2i FPSStudioParticleEditorPlugin::_get_texture_grid() const {
+	const int layout = texture_generator_output->get_selected_id();
+	if (layout == VFX_TEXTURE_OUTPUT_SPLASH) {
+		return Size2i(CLAMP(int(texture_generator_params[0]), 2, 16), CLAMP(int(texture_generator_params[1]), 1, 16));
+	}
+	const int columns = MAX(1, layout);
+	return Size2i(columns, columns);
+}
+
 void FPSStudioParticleEditorPlugin::_update_texture_time_controls() {
 	if (!texture_generator_time) {
 		return;
 	}
-	const int columns = texture_generator_output ? MAX(1, texture_generator_output->get_selected_id()) : 1;
-	const bool is_sheet = columns > 1;
+	const Size2i grid = _get_texture_grid();
+	const int frame_count = grid.x * grid.y;
+	const bool is_sheet = frame_count > 1;
+	if (texture_generator_type == VFXTextureGenerator::TYPE_WATER_SPLASH && texture_generator_param_sliders.size() >= 2) {
+		const bool fixed = is_sheet && texture_generator_output->get_selected_id() != VFX_TEXTURE_OUTPUT_SPLASH;
+		for (int i = 0; i < 2; i++) {
+			if (texture_generator_param_sliders[i]->is_read_only() != fixed) {
+				texture_generator_param_sliders[i]->set_read_only(fixed);
+			}
+			texture_generator_param_sliders[i]->set_value_no_signal(fixed ? grid[i] : texture_generator_params[i]);
+		}
+	}
 	if (texture_generator_fps_row) {
 		texture_generator_fps_row->set_visible(is_sheet);
 	}
@@ -2490,52 +2593,43 @@ void FPSStudioParticleEditorPlugin::_update_texture_time_controls() {
 		}
 	}
 	const double duration = is_sheet && texture_generator_duration ? texture_generator_duration->get_value() : 1.0;
+	if (is_sheet) {
+		texture_generator_fps->set_value_no_signal(frame_count / duration);
+	}
+	const bool syncing = texture_generator_syncing_ui;
+	texture_generator_syncing_ui = true;
 	texture_generator_time->set_min(0.0);
 	texture_generator_time->set_max(duration);
-	texture_generator_time->set_step(is_sheet ? duration / double(columns * columns) : 0.01);
+	texture_generator_time->set_step(is_sheet ? duration / double(frame_count) : 0.01);
 	texture_generator_time_value = CLAMP(texture_generator_time_value, 0.0, duration);
 	texture_generator_time->set_value_no_signal(texture_generator_time_value);
+	texture_generator_syncing_ui = syncing;
 	if (texture_generator_time_label) {
 		texture_generator_time_label->set_text(vformat("%s / %s s", String::num(texture_generator_time_value, 2), String::num(duration, 2)));
 	}
 	if (texture_generator_frame_label) {
 		if (is_sheet) {
-			const int frame_count = columns * columns;
 			const int frame_index = CLAMP(int(Math::floor((texture_generator_time_value / MAX(0.001, duration)) * frame_count)), 0, frame_count - 1);
-			texture_generator_frame_label->set_text(vformat(TTR("Frame %d / %d"), frame_index + 1, frame_count));
+			if (texture_generator_type == VFXTextureGenerator::TYPE_WATER_SPLASH) {
+				texture_generator_frame_label->set_text(vformat(TTR("Row %d · Frame %d / %d"), frame_index / grid.x + 1, frame_index % grid.x + 1, grid.x));
+			} else {
+				texture_generator_frame_label->set_text(vformat(TTR("Frame %d / %d"), frame_index + 1, frame_count));
+			}
 		} else {
 			texture_generator_frame_label->set_text(vformat(TTR("Life %d%%"), int(Math::round(texture_generator_time_value / MAX(0.001, duration) * 100.0))));
 		}
 	}
 }
 
-void FPSStudioParticleEditorPlugin::_update_texture_preview() {
-	if (!texture_generator_preview || !generated_texture.is_valid()) {
-		return;
-	}
-	if (generated_texture_frame_columns <= 1 || (texture_generator_show_sheet && texture_generator_show_sheet->is_pressed())) {
-		texture_generator_preview->set_texture(generated_texture);
-		texture_generator_preview_frame = 0;
-		return;
-	}
-	const int frame_count = generated_texture_frame_columns * generated_texture_frame_columns;
-	const double duration = texture_generator_duration ? texture_generator_duration->get_value() : 2.0;
-	const int frame_index = CLAMP(int(Math::floor((texture_generator_time_value / MAX(0.001, duration)) * frame_count)), 0, frame_count - 1);
-	if (frame_index == texture_generator_preview_frame) {
-		return;
-	}
-	const int frame_size = generated_texture_image->get_width() / generated_texture_frame_columns;
-	Ref<AtlasTexture> frame_texture;
-	frame_texture.instantiate();
-	frame_texture->set_atlas(generated_texture);
-	frame_texture->set_region(Rect2((frame_index % generated_texture_frame_columns) * frame_size, (frame_index / generated_texture_frame_columns) * frame_size, frame_size, frame_size));
-	texture_generator_preview->set_texture(frame_texture);
-	texture_generator_preview_frame = frame_index;
-}
-
-void FPSStudioParticleEditorPlugin::_texture_preview_row_func(void *p_userdata, uint32_t p_row) {
+void FPSStudioParticleEditorPlugin::_texture_preview_row_func(void *p_userdata, uint32_t p_batch) {
 	TexturePreviewJob *job = static_cast<TexturePreviewJob *>(p_userdata);
-	VFXTextureGenerator::render_rows_rgba8(job->settings, job->size, job->buffer, int(p_row), int(p_row) + 1);
+	const int batches = (job->size + VFX_ROW_BATCH - 1) / VFX_ROW_BATCH;
+	const int frame = int(p_batch) / batches;
+	const int begin = (int(p_batch) % batches) * VFX_ROW_BATCH;
+	const int count = job->columns * job->rows;
+	const VFXTextureGenerator::Settings settings = count > 1 ? sample_sheet_frame(job->settings, frame, count, job->duration) : job->settings;
+	uint8_t *buffer = job->buffer + frame * job->size * job->size * 4;
+	VFXTextureGenerator::render_rows_rgba8(settings, job->size, buffer, begin, MIN(begin + VFX_ROW_BATCH, job->size));
 }
 
 void FPSStudioParticleEditorPlugin::_start_texture_preview_task() {
@@ -2544,20 +2638,22 @@ void FPSStudioParticleEditorPlugin::_start_texture_preview_task() {
 	}
 	texture_preview_job = texture_preview_pending;
 	texture_preview_has_pending = false;
-	texture_preview_job.bytes.resize(texture_preview_job.size * texture_preview_job.size * 4);
+	const int count = texture_preview_job.columns * texture_preview_job.rows;
+	const int batches = (texture_preview_job.size + VFX_ROW_BATCH - 1) / VFX_ROW_BATCH;
+	texture_preview_job.bytes.resize(texture_preview_job.size * texture_preview_job.size * 4 * count);
 	texture_preview_job.buffer = texture_preview_job.bytes.ptrw();
 	texture_preview_job.start_usec = OS::get_singleton()->get_ticks_usec();
 	// Rows render on the pool without blocking the editor; NOTIFICATION_PROCESS
 	// polls for completion.
-	texture_preview_task = WorkerThreadPool::get_singleton()->add_native_group_task(&FPSStudioParticleEditorPlugin::_texture_preview_row_func, &texture_preview_job, texture_preview_job.size, -1, true, "VFX Texture Preview");
+	texture_preview_task = WorkerThreadPool::get_singleton()->add_native_group_task(&FPSStudioParticleEditorPlugin::_texture_preview_row_func, &texture_preview_job, batches * count, -1, true, "VFX Texture Preview");
 }
 
-void FPSStudioParticleEditorPlugin::_poll_texture_preview_task(bool p_wait) {
+void FPSStudioParticleEditorPlugin::_poll_texture_preview_task() {
 	if (texture_preview_task < 0) {
 		return;
 	}
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-	if (!p_wait && !pool->is_group_task_completed(texture_preview_task)) {
+	if (!pool->is_group_task_completed(texture_preview_task)) {
 		return;
 	}
 	pool->wait_for_group_task_completion(texture_preview_task);
@@ -2565,11 +2661,27 @@ void FPSStudioParticleEditorPlugin::_poll_texture_preview_task(bool p_wait) {
 	TexturePreviewJob &job = texture_preview_job;
 	job.render_usec = OS::get_singleton()->get_ticks_usec() - job.start_usec;
 	job.buffer = nullptr;
-	if (!p_wait && texture_generator_preview && !(texture_generator_show_sheet && texture_generator_show_sheet->is_pressed())) {
-		Ref<Image> image = Image::create_from_data(job.size, job.size, false, Image::FORMAT_RGBA8, job.bytes);
-		process_particle_texture_frame(image, job.alpha_threshold, job.alpha_blur, job.toon_enabled, job.toon_dark, job.toon_light, job.shadows_tint, job.midtones_tint, job.highlights_tint, job.normal_map, job.normal_height_scale, job.show_alpha);
+	const int count = job.columns * job.rows;
+	if (texture_generator_preview && (job.playback || !texture_preview_has_pending)) {
+		// Keep filtering local to each tile. Preview data never replaces the
+		// exported texture, including when inspecting just its alpha channel.
+		Ref<Image> image;
+		if (count > 1) {
+			image = Image::create_empty(job.size * job.columns, job.size * job.rows, false, Image::FORMAT_RGBA8);
+		}
+		const int stride = job.size * job.size * 4;
+		for (int i = 0; i < count; i++) {
+			const PackedByteArray bytes = count == 1 ? job.bytes : job.bytes.slice(i * stride, (i + 1) * stride);
+			Ref<Image> frame = Image::create_from_data(job.size, job.size, false, Image::FORMAT_RGBA8, bytes);
+			process_particle_texture_frame(frame, job.alpha_threshold, job.alpha_blur, job.toon_enabled, job.toon_dark, job.toon_light, job.shadows_tint, job.midtones_tint, job.highlights_tint, job.normal_map, job.native_normal, job.normal_height_scale, job.show_alpha);
+			if (count > 1) {
+				image->blit_rect(frame, Rect2i(0, 0, job.size, job.size), Point2i((i % job.columns) * job.size, (i / job.columns) * job.size));
+			} else {
+				image = frame;
+			}
+		}
 		// Reuse the GPU texture when the size matches; recreating it every frame is wasteful.
-		if (texture_preview_texture.is_valid() && texture_preview_texture->get_width() == job.size && texture_preview_texture->get_height() == job.size) {
+		if (texture_preview_texture.is_valid() && texture_preview_texture->get_width() == image->get_width() && texture_preview_texture->get_height() == image->get_height()) {
 			texture_preview_texture->update(image);
 		} else {
 			texture_preview_texture = ImageTexture::create_from_image(image);
@@ -2585,9 +2697,6 @@ void FPSStudioParticleEditorPlugin::_poll_texture_preview_task(bool p_wait) {
 		} else if (job.render_usec < 15000 && texture_preview_playback_size < 256) {
 			texture_preview_playback_size += 32;
 		}
-	}
-	if (p_wait) {
-		return;
 	}
 	if (texture_preview_has_pending) {
 		_start_texture_preview_task();
@@ -2608,15 +2717,18 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 	}
 	const int resolution_index = CLAMP(texture_generator_resolution->get_selected(), 0, 4);
 	const int size = VFX_TEXTURE_RESOLUTIONS[resolution_index];
-	const int output_id = texture_generator_output->get_selected_id();
-	const int frame_columns = output_id == VFX_TEXTURE_OUTPUT_SHEET_8X8 ? 8 : (output_id == VFX_TEXTURE_OUTPUT_SHEET_4X4 ? 4 : 1);
-	const int frame_size = size / frame_columns;
-	const int frame_count = frame_columns * frame_columns;
-	const int fps = MAX(1, int(texture_generator_fps->get_value()));
-	const double duration = frame_columns > 1 ? texture_generator_duration->get_value() : 1.0;
-	// A generator normal map is final data: no tints, toon steps or derived normals.
+	const Size2i grid = _get_texture_grid();
+	const int frame_size = size / MAX(grid.x, grid.y);
+	const int frame_count = grid.x * grid.y;
+	const double duration = frame_count > 1 ? texture_generator_duration->get_value() : 1.0;
+	const VFXTextureGenerator::Settings base = _make_texture_settings(texture_generator_time_value, texture_generator_time_value / duration, 1);
+	// Freeze stills so a following normal pass samples the very same frame.
+	if (!p_preview_only && (frame_count == 1 || texture_generator_type == VFXTextureGenerator::TYPE_WATER_SPLASH)) {
+		texture_generator_animate->set_pressed(false);
+	}
+	// Native normals are final RGB data. Only alpha processing applies.
 	const bool generator_normal = _uses_generator_normal_map();
-	const bool toon_enabled = !generator_normal && texture_generator_toon->is_pressed();
+	const bool toon_enabled = texture_generator_toon->is_pressed();
 	const real_t toon_dark = texture_generator_toon_dark->get_value();
 	const real_t toon_light = texture_generator_toon_light->get_value();
 	const real_t alpha_threshold = texture_generator_alpha_threshold->get_value();
@@ -2626,22 +2738,20 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 	const Color highlights_tint = generator_normal ? Color(1, 1, 1) : texture_generator_highlights_tint->get_pick_color();
 	const bool generate_normal_map = texture_generator_normal_map->is_pressed() && !generator_normal;
 	const real_t normal_height_scale = texture_generator_normal_height_scale->get_value();
-	const bool show_sheet = frame_columns > 1 && texture_generator_show_sheet && texture_generator_show_sheet->is_pressed();
-
-	if (p_preview_only && !show_sheet) {
-		const int frame_index = frame_columns == 1 ? 0 : CLAMP(int(Math::floor((texture_generator_time_value / MAX(0.001, duration)) * frame_count)), 0, frame_count - 1);
-		const real_t sample_time = frame_columns == 1 ? texture_generator_time_value : (real_t(frame_index) / frame_count) * duration;
-		const real_t life = frame_columns == 1 ? texture_generator_time_value / MAX(0.001, duration) : real_t(frame_index) / real_t(MAX(1, frame_count - 1));
-		// While playing, render a draft at an adaptive size so the preview keeps
-		// up. When paused (or after editing a value), a draft appears first and
-		// is refined at full quality once the user stops changing things.
-		const bool playing = texture_generator_animate && texture_generator_animate->is_pressed();
+	if (p_preview_only) {
+		const bool show_sheet = frame_count > 1 && texture_generator_show_sheet->is_pressed();
+		const int frame_index = CLAMP(int(Math::floor(texture_generator_time_value / duration * frame_count)), 0, frame_count - 1);
+		const bool playing = !show_sheet && texture_generator_animate->is_pressed();
 		TexturePreviewJob job;
-		job.size = MIN(frame_size, playing ? texture_preview_playback_size : 256);
-		job.refine_size = MIN(frame_size, 512);
-		job.frame_index = frame_index;
+		job.columns = show_sheet ? grid.x : 1;
+		job.rows = show_sheet ? grid.y : 1;
+		job.duration = duration;
+		const int tiles = MAX(job.columns, job.rows);
+		job.size = MIN(frame_size, playing ? texture_preview_playback_size : 256 / tiles);
+		job.refine_size = MIN(frame_size, 512 / tiles);
 		job.playback = playing;
-		job.settings = _make_texture_settings(sample_time, life, 0);
+		job.settings = !show_sheet && frame_count > 1 ? sample_sheet_frame(base, frame_index, frame_count, duration) : base;
+		job.settings.quality = 0;
 		job.alpha_threshold = alpha_threshold;
 		job.alpha_blur = alpha_blur;
 		job.toon_enabled = toon_enabled;
@@ -2651,6 +2761,7 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 		job.midtones_tint = midtones_tint;
 		job.highlights_tint = highlights_tint;
 		job.normal_map = generate_normal_map;
+		job.native_normal = generator_normal;
 		job.normal_height_scale = normal_height_scale;
 		job.show_alpha = texture_generator_alpha_preview->is_pressed();
 		texture_preview_pending = job;
@@ -2662,45 +2773,33 @@ void FPSStudioParticleEditorPlugin::_regenerate_texture(bool p_preview_only) {
 		}
 		return;
 	}
-	// A full render replaces whatever the preview is working on.
-	_poll_texture_preview_task(true);
-	texture_preview_has_pending = false;
-	texture_preview_needs_refine = false;
-	generated_texture_image = Image::create_empty(size, size, false, Image::FORMAT_RGBA8);
+	// Export uses an independent full-resolution buffer.
+	generated_texture_image = Image::create_empty(grid.x * frame_size, grid.y * frame_size, false, Image::FORMAT_RGBA8);
 	for (int frame_index = 0; frame_index < frame_count; frame_index++) {
-		const real_t sample_time = frame_columns == 1 ? texture_generator_time_value : (real_t(frame_index) / frame_count) * duration;
-		const real_t life = frame_columns == 1 ? texture_generator_time_value / MAX(0.001, duration) : real_t(frame_index) / real_t(MAX(1, frame_count - 1));
-		const VFXTextureGenerator::Settings settings = _make_texture_settings(sample_time, life, 1);
+		const VFXTextureGenerator::Settings settings = frame_count > 1 ? sample_sheet_frame(base, frame_index, frame_count, duration) : base;
 		Ref<Image> frame_image = render_vfx_texture_frame(settings, frame_size);
-		process_particle_texture_frame(frame_image, alpha_threshold, alpha_blur, toon_enabled, toon_dark, toon_light, shadows_tint, midtones_tint, highlights_tint, generate_normal_map, normal_height_scale, false);
-		const int origin_x = (frame_index % frame_columns) * frame_size;
-		const int origin_y = (frame_index / frame_columns) * frame_size;
+		process_particle_texture_frame(frame_image, alpha_threshold, alpha_blur, toon_enabled, toon_dark, toon_light, shadows_tint, midtones_tint, highlights_tint, generate_normal_map, generator_normal, normal_height_scale, false);
+		const int origin_x = (frame_index % grid.x) * frame_size;
+		const int origin_y = (frame_index / grid.x) * frame_size;
 		generated_texture_image->blit_rect(frame_image, Rect2i(0, 0, frame_size, frame_size), Point2i(origin_x, origin_y));
 	}
-	generated_texture_frame_columns = frame_columns;
-	generated_texture_fps = fps;
-	generated_texture = ImageTexture::create_from_image(generated_texture_image);
+	generated_texture_frame_columns = grid.x;
+	generated_texture_frame_rows = grid.y;
 	generated_texture_path = String();
-	texture_generator_preview_frame = -1;
-	if (texture_generator_alpha_preview->is_pressed() && !show_sheet) {
-		_regenerate_texture(true);
-	} else {
-		_update_texture_preview();
-	}
 	if (texture_generator_apply_button) {
 		texture_generator_apply_button->set_disabled(_get_edited_emitter() == nullptr);
 	}
 }
 
-void FPSStudioParticleEditorPlugin::_apply_generated_texture() {
+bool FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 	if (!generated_texture.is_valid() || generated_texture_path.is_empty()) {
 		EditorNode::get_singleton()->show_warning(TTR("Export the generated PNG first so the effect can keep a project texture reference."));
-		return;
+		return false;
 	}
 	Node *emitter = _get_edited_emitter();
 	if (!emitter) {
 		EditorNode::get_singleton()->show_warning(TTR("Select a particle emitter before applying a texture."));
-		return;
+		return false;
 	}
 	if (Decal *decal = Object::cast_to<Decal>(emitter)) {
 		// Decal tracks take the texture directly (albedo, or normal map).
@@ -2714,11 +2813,17 @@ void FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		decal_undo->add_do_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		decal_undo->add_undo_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		decal_undo->commit_action(); // The history callback refreshes the UI.
-		return;
+		return true;
 	}
 	GPUParticles3D *gpu = Object::cast_to<GPUParticles3D>(emitter);
 	CPUParticles3D *cpu = Object::cast_to<CPUParticles3D>(emitter);
 	const int frames = generated_texture_frame_columns;
+	const int rows = generated_texture_frame_rows;
+	const int lifecycle_index = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(texture_generator_type), "lifecycle");
+	const bool lifecycle = lifecycle_index >= 0 && texture_generator_params[lifecycle_index] > 0.0f;
+	const bool variants = texture_generator_type == VFXTextureGenerator::TYPE_DEBRIS || texture_generator_type == VFXTextureGenerator::TYPE_UNDERWATER_BUBBLE;
+	const bool splash = texture_generator_type == VFXTextureGenerator::TYPE_WATER_SPLASH;
+	const bool loop = frames > 1 && !lifecycle && !variants && !splash;
 	EditorUndoRedoManager *undo_redo = get_undo_redo();
 	// Particle documents are not scenes: keep node and resource edits in one (global) history.
 	undo_redo->create_action_for_history(TTR("Apply Generated Texture"), EditorUndoRedoManager::GLOBAL_HISTORY);
@@ -2737,27 +2842,35 @@ void FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		if (!material) {
 			undo_redo->commit_action();
 			EditorNode::get_singleton()->show_warning(TTR("Apply the color texture first; the normal map is added to the emitter's particle material."));
-			return;
+			return false;
 		}
 		set_prop(material, "normal_enabled", true);
 		set_prop(material, "normal_texture", generated_texture);
-		if (material->get_shading_mode() == BaseMaterial3D::SHADING_MODE_UNSHADED) {
-			set_prop(material, "shading_mode", int(BaseMaterial3D::SHADING_MODE_PER_PIXEL)); // Unshaded ignores normals.
+		if (material->get_shading_mode() != BaseMaterial3D::SHADING_MODE_PER_PIXEL) {
+			set_prop(material, "shading_mode", int(BaseMaterial3D::SHADING_MODE_PER_PIXEL));
 		}
 		undo_redo->add_do_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		undo_redo->add_undo_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 		undo_redo->commit_action();
-		return;
+		return true;
 	}
 	if (material) {
+		// A normal sheet with the old UV grid would sample unrelated
+		// frames. Keep the texture reference and let Undo restore shading.
+		if (material->get_feature(BaseMaterial3D::FEATURE_NORMAL_MAPPING) && (material->get_particles_anim_h_frames() != frames || material->get_particles_anim_v_frames() != rows)) {
+			set_prop(material, "normal_enabled", false);
+		}
 		set_prop(material, "albedo_texture", generated_texture);
 		set_prop(material, "billboard_mode", int(BaseMaterial3D::BILLBOARD_PARTICLES));
 		if (material->get_transparency() == BaseMaterial3D::TRANSPARENCY_DISABLED) {
 			set_prop(material, "transparency", int(BaseMaterial3D::TRANSPARENCY_ALPHA));
 		}
 		set_prop(material, "particles_anim_h_frames", frames);
-		set_prop(material, "particles_anim_v_frames", frames);
-		set_prop(material, "particles_anim_loop", frames > 1);
+		set_prop(material, "particles_anim_v_frames", rows);
+		set_prop(material, "particles_anim_loop", loop);
+		if (frames > 1 && (variants || splash)) {
+			set_prop(material, "particles_anim_blend", false);
+		}
 	} else {
 		Ref<StandardMaterial3D> new_material;
 		new_material.instantiate();
@@ -2769,8 +2882,8 @@ void FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		new_material->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, generated_texture);
 		new_material->set_billboard_mode(BaseMaterial3D::BILLBOARD_PARTICLES);
 		new_material->set_particles_anim_h_frames(frames);
-		new_material->set_particles_anim_v_frames(frames);
-		new_material->set_particles_anim_loop(frames > 1);
+		new_material->set_particles_anim_v_frames(rows);
+		new_material->set_particles_anim_loop(loop);
 		Ref<Mesh> mesh = FPSParticleModuleStack::get_draw_mesh(emitter);
 		Ref<Mesh> new_mesh = mesh.is_valid() ? Ref<Mesh>(mesh->duplicate()) : Ref<Mesh>(create_particle_quad(0.5));
 		if (PrimitiveMesh *primitive = Object::cast_to<PrimitiveMesh>(new_mesh.ptr())) {
@@ -2783,30 +2896,41 @@ void FPSStudioParticleEditorPlugin::_apply_generated_texture() {
 		set_prop(emitter, gpu ? StringName("draw_pass_1") : StringName("mesh"), new_mesh);
 	}
 	if (frames > 1) {
-		// anim_speed 1 plays the whole sheet once over a particle's life. Life
-		// cycle sheets (explosions) map exactly onto the lifetime; looping sheets
-		// play at their authored duration.
-		const int lifecycle_index = VFXTextureGenerator::find_param(VFXTextureGenerator::get_type_info(texture_generator_type), "lifecycle");
-		const bool lifecycle = lifecycle_index >= 0 && texture_generator_params[lifecycle_index] > 0.0f;
-		const double lifetime = double(emitter->get("lifetime"));
-		const double sheet_duration = texture_generator_duration ? texture_generator_duration->get_value() : 1.0;
-		const double speed = lifecycle ? 1.0 : MAX(0.01, lifetime / MAX(0.01, sheet_duration));
+		// Variants stay fixed for a particle. A splash plays one row over
+		// its lifetime, starting at the row selected on the preview timeline.
+		const double duration = texture_generator_duration->get_value();
+		double speed = lifecycle ? 1.0 : double(emitter->get("lifetime")) / duration;
+		Vector2 offset;
+		if (variants) {
+			speed = 0.0;
+			offset = Vector2(0, 1);
+		} else if (splash) {
+			const int row = CLAMP(int(texture_generator_time_value / duration * rows), 0, rows - 1);
+			// Stay inside the row even after float rounding at either end.
+			offset = Vector2(1, 1) * ((row + 0.00005) / rows);
+			speed = (1.0 - 0.0001) / rows;
+		}
 		if (gpu) {
 			Ref<Material> process_resource = gpu->get_process_material();
 			if (ParticleProcessMaterial *process_material = Object::cast_to<ParticleProcessMaterial>(process_resource.ptr())) {
 				set_prop(process_material, "anim_speed", Vector2(speed, speed));
+				if (!loop) {
+					set_prop(process_material, "anim_offset", offset);
+				}
 			}
 		} else if (cpu) {
 			set_prop(cpu, "anim_speed_min", speed);
 			set_prop(cpu, "anim_speed_max", speed);
-		}
-		if (material) {
-			set_prop(material, "particles_anim_loop", !lifecycle);
+			if (!loop) {
+				set_prop(cpu, "anim_offset_min", offset.x);
+				set_prop(cpu, "anim_offset_max", offset.y);
+			}
 		}
 	}
 	undo_redo->add_do_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 	undo_redo->add_undo_method(this, "_on_emitter_hierarchy_history_changed", emitter, effect_document_serial);
 	undo_redo->commit_action(); // The history callback refreshes the UI.
+	return true;
 }
 
 // Renders a preset texture (a still or a columns x columns sheet) in memory.
@@ -2819,8 +2943,7 @@ static Ref<Image> render_preset_texture_atlas(const VFXTextureGenerator::Setting
 		VFXTextureGenerator::Settings settings = p_settings;
 		settings.quality = 1;
 		if (frame_count > 1) {
-			settings.time = float(double(frame) / frame_count * p_duration);
-			settings.life = float(frame) / float(frame_count - 1);
+			settings = sample_sheet_frame(settings, frame, frame_count, p_duration);
 		}
 		Ref<Image> image = render_vfx_texture_frame(settings, frame_size);
 		atlas->blit_rect(image, Rect2i(0, 0, frame_size, frame_size), Point2i((frame % columns) * frame_size, (frame / columns) * frame_size));
@@ -2859,7 +2982,7 @@ Ref<Texture2D> FPSStudioParticleEditorPlugin::_bake_preset_texture(const VFXText
 	recipe->set_value("generator", "resolution", p_resolution);
 	recipe->set_value("generator", "output_layout", columns == 1 ? int(VFX_TEXTURE_OUTPUT_STILL) : columns);
 	recipe->set_value("generator", "seed", int(p_settings.seed));
-	recipe->set_value("generator", "fps", 12);
+	recipe->set_value("generator", "fps", columns * columns / MAX(0.01, p_duration));
 	recipe->set_value("generator", "time", double(p_settings.time));
 	recipe->set_value("generator", "duration", p_duration);
 	recipe->set_value("generator", "color_a", Color(p_settings.color_a[0], p_settings.color_a[1], p_settings.color_a[2]));
@@ -4331,9 +4454,6 @@ void FPSStudioParticleEditorPlugin::_on_module_stack_generate_texture() {
 		}
 	}
 	_invalidate_texture_export();
-	if (texture_generator_status) {
-		texture_generator_status->set_text(vformat(TTR("Apply saves to %s"), _get_auto_texture_path()));
-	}
 	_regenerate_texture(true);
 	_show_texture_generator();
 }
@@ -7337,10 +7457,10 @@ void FPSStudioParticleEditorPlugin::_update_time_label() {
 void FPSStudioParticleEditorPlugin::_notification(int p_what) {
 	if (p_what == NOTIFICATION_PROCESS && texture_generator_dialog && texture_generator_dialog->is_visible() && texture_generator_animate && texture_generator_animate->is_pressed()) {
 		const double delta = get_process_delta_time();
-		const int frame_columns = texture_generator_output ? MAX(1, texture_generator_output->get_selected_id()) : 1;
-		const int playback_fps = texture_generator_fps ? MAX(1, int(texture_generator_fps->get_value())) : 12;
-		const bool is_sheet = frame_columns > 1;
-		const double duration = is_sheet && texture_generator_duration ? texture_generator_duration->get_value() : (is_sheet ? double(frame_columns * frame_columns) / playback_fps : 1.0);
+		const Size2i grid = _get_texture_grid();
+		const int frame_count = grid.x * grid.y;
+		const bool is_sheet = frame_count > 1;
+		const double duration = is_sheet ? texture_generator_duration->get_value() : 1.0;
 		texture_generator_time_value += delta;
 		if (texture_generator_time_value >= duration) {
 			texture_generator_time_value = Math::fposmod(texture_generator_time_value, duration);
@@ -7350,7 +7470,7 @@ void FPSStudioParticleEditorPlugin::_notification(int p_what) {
 		if (texture_generator_show_sheet && texture_generator_show_sheet->is_pressed()) {
 			// The whole sheet is shown; nothing to animate.
 		} else if (is_sheet) {
-			const int current_frame = CLAMP(int(Math::floor((texture_generator_time_value / MAX(0.001, duration)) * (frame_columns * frame_columns))), 0, frame_columns * frame_columns - 1);
+			const int current_frame = CLAMP(int(Math::floor((texture_generator_time_value / MAX(0.001, duration)) * frame_count)), 0, frame_count - 1);
 			if (current_frame != texture_generator_preview_frame) {
 				_regenerate_texture(true);
 			}
@@ -9191,27 +9311,29 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	texture_generator_resolution->add_item("2048 x 2048");
 	texture_generator_resolution->select(2);
 	texture_generator_resolution->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_resolution_selected));
-	add_row(output_section, TTR("Resolution"), texture_generator_resolution, TTR("Size of the exported PNG. Sprite sheets split it into frames."));
+	add_row(output_section, TTR("Resolution"), texture_generator_resolution, TTR("Maximum side of the exported PNG. Each tile is square, so the dimensions round down to whole frames."));
 	texture_generator_output = memnew(OptionButton);
 	texture_generator_output->add_item(TTR("Single texture"), VFX_TEXTURE_OUTPUT_STILL);
 	texture_generator_output->add_item(TTR("Sprite sheet 4 x 4"), VFX_TEXTURE_OUTPUT_SHEET_4X4);
 	texture_generator_output->add_item(TTR("Sprite sheet 8 x 8"), VFX_TEXTURE_OUTPUT_SHEET_8X8);
+	texture_generator_output->add_item(TTR("Splash sheet (frames × variants)"), VFX_TEXTURE_OUTPUT_SPLASH);
 	texture_generator_output->select(0);
 	texture_generator_output->connect(SceneStringName(item_selected), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_output_selected));
 	add_row(output_section, TTR("Layout"), texture_generator_output);
 	texture_generator_fps = memnew(EditorSpinSlider);
-	texture_generator_fps->set_min(1);
-	texture_generator_fps->set_max(60);
-	texture_generator_fps->set_step(1);
+	texture_generator_fps->set_min(0.01);
+	texture_generator_fps->set_max(120);
+	texture_generator_fps->set_allow_greater(true);
+	texture_generator_fps->set_step(0.01);
 	texture_generator_fps->set_value_no_signal(12);
-	texture_generator_fps->set_editing_integer(true);
 	texture_generator_fps->set_suffix(TTR("fps"));
 	texture_generator_fps->connect(SceneStringName(value_changed), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_fps_changed));
-	texture_generator_fps_row = add_row(output_section, TTR("Frame rate"), texture_generator_fps, TTR("Playback rate written to the emitter's animation speed."));
+	texture_generator_fps_row = add_row(output_section, TTR("Frame rate"), texture_generator_fps, TTR("Frames per second of the sheet preview. Adjusts Duration. Life cycle sheets fit the particle lifetime."));
 	texture_generator_duration = memnew(EditorSpinSlider);
-	texture_generator_duration->set_min(0.1);
+	texture_generator_duration->set_min(0.01);
 	texture_generator_duration->set_max(30.0);
-	texture_generator_duration->set_step(0.1);
+	texture_generator_duration->set_step(0.000001); // Preserve fractional frame durations such as 16 / 60.
+	texture_generator_duration->set_allow_greater(true);
 	texture_generator_duration->set_value_no_signal(2.0);
 	texture_generator_duration->set_suffix("s");
 	texture_generator_duration->connect(SceneStringName(value_changed), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_duration_changed));
@@ -9233,7 +9355,7 @@ FPSStudioParticleEditorPlugin::FPSStudioParticleEditorPlugin() {
 	texture_generator_alpha_preview->set_tooltip_text(TTR("Show the processed alpha as grayscale. This changes only the preview."));
 	texture_generator_alpha_preview->connect(SceneStringName(toggled), callable_mp(this, &FPSStudioParticleEditorPlugin::_on_texture_generator_alpha_preview_toggled));
 	post_section->add_child(texture_generator_alpha_preview);
-	texture_generator_normal_map = make_toggle(TTR("Export as Normal Map"), TTR("Derive tangent-space normals from the processed alpha shape."));
+	texture_generator_normal_map = make_toggle(TTR("Export as Normal Map"), TTR("Use volume depth, smoke shape, pattern luminance or decal height when available. Other effects use the processed alpha mask."));
 	post_section->add_child(texture_generator_normal_map);
 	texture_generator_normal_height_scale = make_slider(0.5, 10.0, 0.1, 3.0);
 	add_row(post_section, TTR("Normal strength"), texture_generator_normal_height_scale);
