@@ -127,6 +127,20 @@ func _run() -> void:
 		var instance = scene.instantiate() if scene else null
 		check(instance is ParticleEffect3D and instance.get_child_count() > 0, path.get_file() + " is an effect with tracks")
 		if instance:
+			if instance.name == &"Explosion":
+				var flash := instance.get_node("Flash") as GPUParticles3D
+				var flash_mat := flash.draw_pass_1.material as BaseMaterial3D
+				check(flash.position.y > 0 and flash_mat.proximity_fade_enabled and flash_mat.proximity_fade_distance > 0, "explosion flash fades into the ground")
+				var wave := instance.get_node("Shockwave") as GPUParticles3D
+				var plane := wave.draw_pass_1 as PlaneMesh
+				var wave_mat := plane.material as BaseMaterial3D
+				check(wave.position.y > 0 and plane.orientation == PlaneMesh.FACE_Y and wave_mat.billboard_mode == BaseMaterial3D.BILLBOARD_DISABLED, "shockwave expands along the surface")
+			if instance.name == &"SmokePlume":
+				var smoke := instance.get_node("Smoke") as GPUParticles3D
+				var plume := smoke.process_material as ParticleProcessMaterial
+				check(smoke.preprocess >= smoke.lifetime and smoke.amount / smoke.lifetime >= 15.0, "smoke column starts full and emits continuously")
+				var influence := plume.turbulence_influence_over_life as CurveTexture
+				check(influence != null and influence.curve.sample(0.0) < influence.curve.sample(0.6), "plume turbulence builds away from the source")
 			if instance.name == &"Fire":
 				var flames := instance.get_node_or_null("Flames") as GPUParticles3D
 				check(flames != null and flames.amount == 1 and flames.local_coords and not flames.one_shot, "one anchored fire source")

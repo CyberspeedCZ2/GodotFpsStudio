@@ -326,7 +326,14 @@ void build_muzzle_flash(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_te
 }
 
 void build_explosion(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
-	EmitterBuilder flash = add_emitter(p_effect, "Flash", 1, 0.15, true, 1.0, 5.0, BLEND_ADD);
+	// Keep the billboard's hot core above the source and soften the
+	// intersection with real geometry, including the preview floor.
+	EmitterBuilder flash = add_emitter(p_effect, "Flash", 1, 0.15, true, 1.0, 4.25, BLEND_ADD);
+	flash.node->set_position(Vector3(0, 0.76, 0));
+	flash.material->set_proximity_fade_enabled(true);
+	flash.material->set_proximity_fade_distance(1.36);
+	flash.material->set_render_priority(1);
+	flash.set("color", Color(1.0, 0.78, 0.46, 0.86));
 	flash.process->set_alpha_curve(make_curve({ Vector2(0, 1), Vector2(1, 0) }));
 	TextureRequest flash_texture = make_texture(flash.node, VFXTextureGenerator::TYPE_FLASH, "explosion_flash", 256);
 	set_param(flash_texture, "core", 0.25f);
@@ -334,6 +341,7 @@ void build_explosion(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 
 	EmitterBuilder fireball = add_emitter(p_effect, "Fireball", 4, 1.4, true, 1.0, 2.5, BLEND_ALPHA);
 	fireball.node->set_position(Vector3(0, 0.62, 0));
+	fireball.material->set_proximity_fade_distance(0.5);
 	fireball.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.5);
 	fireball.set("direction", Vector3(0, 1, 0)).set("spread", 75.0).set("initial_velocity", Vector2(0.35, 1.1)).set("damping", Vector2(1.0, 2.0)).set("gravity", Vector3(0, 0.6, 0));
 	fireball.process->set_lifetime_randomness(0.23);
@@ -353,6 +361,12 @@ void build_explosion(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 	r_textures.push_back(make_texture(debris.node, VFXTextureGenerator::TYPE_SPARK, "spark_streak", 128));
 
 	EmitterBuilder shockwave = add_emitter(p_effect, "Shockwave", 1, 0.24, true, 1.0, 1.0, BLEND_ADD);
+	// The pressure wave expands along the ground, in the scorch decal's plane.
+	Ref<QuadMesh> ring = shockwave.node->get_draw_pass_mesh(0);
+	ring->set_orientation(PlaneMesh::FACE_Y);
+	shockwave.material->set_billboard_mode(BaseMaterial3D::BILLBOARD_DISABLED);
+	shockwave.node->set_position(Vector3(0, 0.055, 0));
+	shockwave.set("color", Color(0.95, 0.83, 0.62, 0.55));
 	shockwave.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.1), Vector2(1, 1.0) }));
 	shockwave.set("scale", Vector2(7.0, 7.0));
 	shockwave.process->set_alpha_curve(make_curve({ Vector2(0, 0.24), Vector2(1, 0) }));
@@ -362,19 +376,21 @@ void build_explosion(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 	set_colors(wave_texture, Color(1.0, 0.6, 0.3), Color(1.0, 0.95, 0.85));
 	r_textures.push_back(wave_texture);
 
-	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 18, 5.0, true, 0.55, 4.0, BLEND_ALPHA);
+	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 30, 5.0, true, 0.7, 4.0, BLEND_ALPHA);
+	r_textures.push_back(make_soft_smoke(smoke));
 	ParticleEffect3D::set_emitter_delay(smoke.node, 0.25);
-	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 1.0);
+	smoke.node->set_position(Vector3(0, 0.57, 0));
+	smoke.material->set_proximity_fade_distance(0.84);
+	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.65);
 	// Thrown outward, slowed quickly by drag, then a slow buoyant rise.
 	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 80.0).set("initial_velocity", Vector2(1.2, 3.2)).set("damping", Vector2(2.0, 3.0)).set("gravity", Vector3(0, 0.4, 0));
 	// Drag only early in life: it stops the outward throw, then fades so the
 	// buoyancy can lift the smoke (drag larger than gravity would hold it).
 	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_DAMPING, make_curve({ Vector2(0, 1), Vector2(0.3, 0.0), Vector2(1, 0.0) }));
-	smoke.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-8, 8)).set("scale", Vector2(1.0, 1.6));
-	smoke.set("color", Color(0.3, 0.28, 0.27, 0.7));
+	smoke.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-8, 8)).set("scale", Vector2(0.86, 1.49));
+	smoke.set("color", Color(0.3, 0.28, 0.27, 0.39));
 	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.35), Vector2(0.35, 0.8), Vector2(1, 1.0) }));
 	smoke.process->set_alpha_curve(make_curve({ Vector2(0, 0), Vector2(0.08, 1), Vector2(0.5, 0.75), Vector2(1, 0) }));
-	r_textures.push_back(make_soft_smoke(smoke));
 
 	add_light(p_effect, "LightFlash", Color(1.0, 0.58, 0.28), 14.0, 12.0, 0.0, 0.8, 0.25, Vector3(0, 0.6, 0));
 	add_camera_shake(p_effect, 0.85, 0.75, 6.0, 35.0, 0.0);
@@ -487,16 +503,29 @@ void build_blood_hit(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textu
 }
 
 void build_smoke_plume(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {
-	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 20, 4.5, false, 0.0, 2.3, BLEND_ALPHA);
-	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.35);
-	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 14.0).set("initial_velocity", Vector2(0.95, 1.38)).set("damping", Vector2(0.0, 0.13)).set("gravity", Vector3(0.09, 0.28, 0));
-	smoke.set("angle", RANDOM_ANGLE).set("angular_velocity", Vector2(-15, 15)).set("scale", Vector2(0.8, 1.3));
-	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.4).set("turbulence_noise_scale", 3.0);
-	smoke.set("color", Color(0.72, 0.71, 0.7, 0.78));
-	smoke.process->set_color_ramp(make_ramp({ { 0.0f, Color(0.36, 0.34, 0.33, 0.0) }, { 0.12f, Color(0.4, 0.38, 0.36, 0.7) }, { 1.0f, Color(0.6, 0.6, 0.62, 0.0) } }));
-	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.4), Vector2(1, 1.0) }));
-	smoke.node->set("preprocess", 4.0);
+	// Many translucent, overlapping puffs keep the column connected.
+	// Set the narrower scale and lifetime ranges after the shared defaults.
+	EmitterBuilder smoke = add_emitter(p_effect, "Smoke", 80, 4.5, false, 0.0, 2.3, BLEND_ALPHA);
 	r_textures.push_back(make_soft_smoke(smoke));
+	smoke.node->set("preprocess", smoke.node->get_lifetime());
+	smoke.process->set_lifetime_randomness(0.16);
+	smoke.set("emission_shape", int(ParticleProcessMaterial::EMISSION_SHAPE_SPHERE)).set("emission_sphere_radius", 0.22);
+	smoke.set("direction", Vector3(0, 1, 0)).set("spread", 13.0).set("initial_velocity", Vector2(0.95, 1.38)).set("damping", Vector2(0.0, 0.13)).set("gravity", Vector3(0.21, 0.21, 0));
+	smoke.set("angular_velocity", Vector2(-15, 15)).set("scale", Vector2(0.72, 1.23));
+	// Leave the source steady. Rolling motion builds as the column widens.
+	smoke.set("turbulence_enabled", true).set("turbulence_noise_strength", 0.4).set("turbulence_noise_scale", 3.0);
+	smoke.set("turbulence_influence", Vector2(0.009, 0.041)).set("turbulence_noise_speed", Vector3(0.15, -0.21, 0.05)).set("turbulence_noise_speed_random", 0.065);
+	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_TURB_INFLUENCE_OVER_LIFE, make_curve({ Vector2(0, 0), Vector2(0.22, 0.44), Vector2(0.61, 1), Vector2(1, 1) }));
+	smoke.process->set_param_texture(ParticleProcessMaterial::PARAM_SCALE, make_curve({ Vector2(0, 0.36), Vector2(0.2, 0.53), Vector2(0.55, 0.87), Vector2(1, 1) }));
+	smoke.set("color", Color(0.72, 0.71, 0.7, 0.204));
+	smoke.process->set_color_ramp(make_ramp({
+			{ 0.0f, Color(0.36, 0.34, 0.33, 0.0) },
+			{ 0.075f, Color(0.4, 0.38, 0.36, 0.78) },
+			{ 0.29f, Color(0.45, 0.44, 0.43, 0.72) },
+			{ 0.56f, Color(0.52, 0.52, 0.53, 0.52) },
+			{ 0.81f, Color(0.57, 0.57, 0.6, 0.18) },
+			{ 1.0f, Color(0.6, 0.6, 0.62, 0.0) },
+	}));
 }
 
 void build_fire(ParticleEffect3D *p_effect, Vector<TextureRequest> &r_textures) {

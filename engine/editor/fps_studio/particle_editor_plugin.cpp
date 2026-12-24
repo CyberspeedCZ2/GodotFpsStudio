@@ -3382,7 +3382,7 @@ static ParticlePresetView get_preset_view(int p_preset) {
 		case FPSParticlePresets::PRESET_BLOOD_HIT:
 			return { 0.21, 1.1, Vector3(0.0, 0.0, 0.65), Vector3(0.13, 0.12, -1.0), 0.6 };
 		case FPSParticlePresets::PRESET_SMOKE_PLUME:
-			return { 3.8, 5.25, Vector3(0.0, 2.1, 0.0), Vector3(0.0, 0.19, 1.0) };
+			return { 3.8, 6.35, Vector3(0.18, 2.35, 0.0), Vector3(0.0, 0.19, 1.0) };
 		case FPSParticlePresets::PRESET_FIRE:
 			return { 1.21, 2.1, Vector3(0.0, 0.88, 0.0), Vector3(0.0, 0.18, 1.0) };
 		case FPSParticlePresets::PRESET_WATER_SPLASH:
@@ -3604,7 +3604,7 @@ static String get_effect_thumbnail_cache_path(const String &p_path) {
 // Preset thumbnails are cached on disk per project (presets reuse the
 // project's baked textures), keyed by the editor build so a new build with
 // changed presets renders them again once, in the background.
-static constexpr int PRESET_THUMBNAIL_VERSION = 4;
+static constexpr int PRESET_THUMBNAIL_VERSION = 5;
 
 static String get_preset_thumbnail_cache_path(int p_preset) {
 	const String build = String(GODOT_VERSION_HASH).left(12) + "_" + itos(PRESET_THUMBNAIL_VERSION);

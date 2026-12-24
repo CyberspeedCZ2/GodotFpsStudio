@@ -203,13 +203,13 @@ Presety jsou v menu **Library**, v panelu knihovny a v **New → FPS Presets**, 
 | Impacts | Blood Hit | krvavá mlha, kapky (směr +Z) a krvavý decal na zdi za zásahem (do 2 m) |
 | Impacts | Glass Shatter | střepy, které se točí a odrážejí od podlahy (kolize), záblesky, zvuk; tabule čelem k +Z |
 | Impacts | Water Splash | sloupec kapek, mlha a plochý kruh na hladině (+Y), zvuk |
-| Explosions & Fire | Explosion | záblesk, ohnivá koule (sheet 8×8), jiskry s kolizí, rázová vlna, kouř, decal spáleniny (20 s), světlo, otřes, zvuk, zranění |
+| Explosions & Fire | Explosion | záblesk s měkkým přechodem u země, ohnivá koule (sheet 8×8), jiskry s kolizí, rázová vlna podél povrchu, kouř, decal spáleniny (20 s), světlo, otřes, zvuk, zranění |
 | Explosions & Fire | Fire | ukotvený plamen (8×8 snímků, 30 fps), žhavé uhlíky, jemný kouř a mihotavé světlo |
 | Explosions & Fire | Smoke Grenade | hustá kouřová clona na 8 s, která vyplní místnost a drží se od stěn (kolize), zvuk |
 | Explosions & Fire | Signal Flare | červené jádro, jiskry s kolizí, červený kouř, mihotavé světlo, zvuk |
 | Explosions & Fire | Water Explosion | výbuch prorážející hladinu (+Y, počátek na hladině): sloup bílé vody (svislé billboardy, které rostou odspodu a padají zpět), sprška kapek, mlha, pěna na hladině, vlna, otřes, slot na zvuk |
 | Explosions & Fire | Underwater Explosion | výbuch pod vodou: záblesk a světlo, plynová bublina, která se rozepne a splaskne, stoupající bubliny, otřes |
-| Environment | Smoke Plume | nepřetržitý stoupající sloup kouře s turbulencí |
+| Environment | Smoke Plume | souvislý sloup kouře z 80 průsvitných částic, víření zesiluje během stoupání |
 | Environment | Steam Leak | proud páry podél +Z s turbulencí, zvuk |
 | Environment | Electric Sparks | opakované modré jiskry s kolizí, elektrický oblouk, blikající světlo, zvuk |
 | Environment | Dust Puff (Landing) | plochý prstenec prachu po zemi (dopad, těžký krok) |
