@@ -271,7 +271,7 @@ static Ref<Image> render_vfx_texture_frame(const VFXTextureGenerator::Settings &
 // Generated VFX textures are always used on 3D particles. Writing the 3D
 // import settings up front avoids Godot's "used in 3D" detection, which would
 // otherwise queue a second reimport while ours is still running.
-static void ensure_vfx_texture_import_settings(const String &p_path, bool p_normal_map = false) {
+static void ensure_vfx_texture_import_settings(const String &p_path, bool p_normal_map, int p_type) {
 	const String import_path = p_path + ".import";
 	if (FileAccess::exists(import_path)) {
 		if (p_normal_map) {
@@ -289,7 +289,10 @@ static void ensure_vfx_texture_import_settings(const String &p_path, bool p_norm
 	config.instantiate();
 	config->set_value("remap", "importer", "texture");
 	config->set_value("remap", "type", "CompressedTexture2D");
-	config->set_value("params", "compress/mode", 2); // VRAM Compressed.
+	// Block compression leaves speckles around the narrow, transparent
+	// reflections of an air pocket. Keep colour and alpha lossless here.
+	const bool lossless = p_type == VFXTextureGenerator::TYPE_UNDERWATER_BUBBLE && !p_normal_map;
+	config->set_value("params", "compress/mode", lossless ? 0 : 2);
 	config->set_value("params", "compress/high_quality", true); // BPTC/ASTC keeps smooth alpha gradients.
 	config->set_value("params", "mipmaps/generate", true);
 	config->set_value("params", "detect_3d/compress_to", 0);
@@ -2671,7 +2674,7 @@ bool FPSStudioParticleEditorPlugin::_export_generated_texture(const String &p_pa
 		// Apply uses the imported resource. Release the full-size CPU copy
 		// before importing the group (48 MiB for three 2048px atlases).
 		generated_images[i].unref();
-		ensure_vfx_texture_import_settings(paths[i], i == MAP_NORMAL);
+		ensure_vfx_texture_import_settings(paths[i], i == MAP_NORMAL, texture_generator_type);
 		EditorFileSystem::get_singleton()->update_file(paths[i]);
 		files_to_reimport.push_back(paths[i]);
 	}
@@ -3237,7 +3240,7 @@ Ref<Texture2D> FPSStudioParticleEditorPlugin::_bake_preset_texture(const VFXText
 	if (atlas->save_png(path) != OK) {
 		return Ref<Texture2D>();
 	}
-	ensure_vfx_texture_import_settings(path, p_settings.output_normal);
+	ensure_vfx_texture_import_settings(path, p_settings.output_normal, p_settings.type);
 	EditorFileSystem::get_singleton()->update_file(path);
 	Vector<String> files;
 	files.push_back(path);

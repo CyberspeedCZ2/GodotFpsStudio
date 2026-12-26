@@ -64,7 +64,7 @@ enum TypeID {
 	// Foam on the water seen from above: a patch or a ring of bubbles with a
 	// torn edge. Alpha is the foam, colour its brightness.
 	TYPE_FOAM = 26,
-	// One air bubble under water: a clear sphere with a bright rim, a sharp
+	// One air bubble under water: a transparent lens with a narrow sky reflection, a
 	// highlight, light coming through from below and a slight wobble. In a
 	// sheet every frame is a differently squashed bubble (random variants).
 	TYPE_UNDERWATER_BUBBLE = 27,

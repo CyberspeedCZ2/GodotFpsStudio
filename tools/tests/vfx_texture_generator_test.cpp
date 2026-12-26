@@ -127,6 +127,44 @@ static void check_variants(int p_type, int p_columns, int p_rows) {
 	assert(int(unique.size()) == count);
 }
 
+static void check_bubble_reflections() {
+	constexpr int size = 128;
+	Settings settings;
+	settings.type = TYPE_UNDERWATER_BUBBLE;
+	apply_type_defaults(settings);
+	const TypeInfo *info = get_type_info(settings.type);
+	settings.params[find_param(info, "wobble")] = 0.0f;
+	settings.params[find_param(info, "light_angle")] = 90.0f;
+	const Pixels thin = render(settings, size, 8);
+	// A clear equator and centre, with separate upper and lower glints.
+	for (int x = 0; x < size; ++x) {
+		assert(thin[(size / 2 * size + x) * 4 + 3] < 20);
+	}
+	auto bright_pixels = [](const Pixels &p_image, int p_half) {
+		int count = 0;
+		for (int i = p_half * size * size / 2; i < (p_half + 1) * size * size / 2; ++i) {
+			count += p_image[4 * i + 3] > 80;
+		}
+		return count;
+	};
+	settings.params[find_param(info, "rim_width")] = 0.18f;
+	const Pixels wide = render(settings, size, 8);
+	for (int half = 0; half < 2; ++half) {
+		assert(bright_pixels(thin, half) > 0);
+		assert(bright_pixels(wide, half) > bright_pixels(thin, half));
+	}
+	settings.params[find_param(info, "wobble")] = 1.0f;
+	for (int i = 0; i < 16; ++i) {
+		settings.frame_index = i;
+		const Pixels cell = render(settings, size, 8);
+		for (int j = 0; j < size; ++j) {
+			for (int offset : { j, size * (size - 1) + j, size * j, size * j + size - 1 }) {
+				assert(cell[4 * offset + 3] == 0);
+			}
+		}
+	}
+}
+
 static void check_impact_surfaces() {
 	constexpr int size = 128;
 	const TypeInfo *info = get_type_info(TYPE_BULLET_HOLE);
@@ -198,6 +236,7 @@ static void check_fire_loop() {
 
 int main() {
 	check_fire_loop();
+	check_bubble_reflections();
 	check_impact_surfaces();
 	for (int i = 0; i < get_type_count(); ++i) {
 		const TypeInfo &type = *get_type_info_by_index(i);
